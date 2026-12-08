@@ -52,6 +52,8 @@ def create_app(config_object="config.Config"):
         _add_missing_columns()
         from app.seed import seed_if_empty
         seed_if_empty()
+        from app.new_breakfast import add_new_breakfast
+        add_new_breakfast()
 
     return app
 
@@ -62,6 +64,20 @@ _NEW_COLUMNS = {
     "members": {
         "phone": "VARCHAR(30)",
         "points": "INTEGER NOT NULL DEFAULT 0",
+        "credit_enabled": "BOOLEAN NOT NULL DEFAULT FALSE",
+        "credit_limit": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
+    },
+    "users": {
+        "last_read_message_id": "INTEGER NOT NULL DEFAULT 0",
+    },
+    "menu_items": {
+        "description": "TEXT",
+        "section": "VARCHAR(60)",
+        "dietary": "VARCHAR(120)",
+        "allergens": "VARCHAR(255)",
+        "modifiers": "TEXT",
+        "extra_price": "NUMERIC(6, 2)",
+        "price_pending": "BOOLEAN NOT NULL DEFAULT FALSE",
     },
     "orders": {
         "points_earned": "INTEGER NOT NULL DEFAULT 0",
