@@ -1,5 +1,5 @@
 import json
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 from flask import Blueprint, render_template, jsonify, request, abort
 from flask_login import login_required, current_user
@@ -17,6 +17,7 @@ from app.utils import (
 staff_bp = Blueprint("staff", __name__, url_prefix="/staff")
 
 ONGOING_STATUSES = ["Pending", "Preparing", "Confirmed"]
+PAID_STATUS = {"Card": "Paid (Simulated)", "Member Points": "Paid (Points)", "Credit Account": "On Account"}
 
 
 
@@ -27,15 +28,16 @@ def dashboard():
     tab = request.args.get("tab", "ongoing")
 
     query = Order.query.filter_by(staff_id=current_user.id)
+    ongoing_count = query.filter(Order.order_status.in_(ONGOING_STATUSES)).count()
     if tab == "delivered":
-        orders = query.filter_by(order_status="Delivered").order_by(Order.updated_at.desc()).all()
+        orders = query.filter_by(order_status="Delivered").order_by(Order.updated_at.desc()).limit(60).all()
     elif tab == "cancelled":
-        orders = query.filter_by(order_status="Cancelled").order_by(Order.updated_at.desc()).all()
+        orders = query.filter_by(order_status="Cancelled").order_by(Order.updated_at.desc()).limit(60).all()
     else:
         tab = "ongoing"
         orders = query.filter(Order.order_status.in_(ONGOING_STATUSES)).order_by(Order.created_at.desc()).all()
 
-    return render_template("staff/dashboard.html", orders=orders, tab=tab)
+    return render_template("staff/dashboard.html", orders=orders, tab=tab, ongoing_count=ongoing_count)
 
 
 @staff_bp.route("/orders/new")
@@ -90,6 +92,8 @@ def update_status(order_id):
     order.order_status = status
     if status == "Cancelled":
         order.payment_status = "Cancelled"
+    elif previous == "Cancelled":
+        order.payment_status = PAID_STATUS.get(order.payment_method, "Paid")
     db.session.commit()
     return jsonify({"ok": True, "status": order.order_status})
 
@@ -139,6 +143,31 @@ def _menu_item_json(i):
         "allergens": i.allergen_list(), "modifiers": i.modifier_groups(),
         "extra_price": _decimal_to_float(i.extra_price), "price_pending": bool(i.price_pending),
     }
+
+
+def _price_food_extras(raw_ids):
+    """The "Extra ..." and "No ..." choices on a food item. Returns (options, cost, error message)."""
+    ids = raw_ids if isinstance(raw_ids, list) else []
+    rows = MenuItem.query.filter(MenuItem.id.in_(ids), MenuItem.category == "Extras", MenuItem.active == True).all()  # noqa: E712
+    if len(rows) != len(ids):
+        return None, None, "One of the extras selected is no longer available."
+    rows.sort(key=lambda r: ids.index(r.id))
+    return [{"name": r.name, "price": float(r.price)} for r in rows], sum((r.price for r in rows), Decimal("0.00")), None
+
+
+def _work_out_discount(subtotal, discount):
+    """Whole-order discount, {"type": "percent" or "amount", "value": ...}. Returns (amount off, label, error)."""
+    if not discount:
+        return Decimal("0.00"), None, None
+    value = parse_money(discount.get("value")) if isinstance(discount, dict) else None
+    if not value:
+        return None, None, "Enter a valid discount."
+    if discount.get("type") == "percent" and value <= 100:
+        off = (subtotal * value / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        return off, f"Discount {value.normalize():f}%", None
+    if discount.get("type") == "amount":
+        return min(value, subtotal), "Discount", None
+    return None, None, "Enter a valid discount."
 
 
 def _price_selections(menu_item, selections):
@@ -354,7 +383,12 @@ def api_create_order():
             option_payload = [{"name": bread.name, "price": _decimal_to_float(bread.price)}]
             option_payload += [{"name": e.name, "price": _decimal_to_float(e.price)} for e in extras]
 
-            unit_price = filling.price + bread.price + sum((e.price for e in extras), Decimal("0.00"))
+            food_extras, food_extra_cost, problem = _price_food_extras(raw.get("mod_ids"))
+            if problem:
+                return jsonify({"error": problem}), 400
+            option_payload += food_extras
+
+            unit_price = filling.price + bread.price + sum((e.price for e in extras), food_extra_cost)
             line_total = unit_price * quantity
 
             order_items.append(OrderItem(
@@ -377,7 +411,11 @@ def api_create_order():
             option_payload, extra_cost, problem = _price_selections(menu_item, raw.get("selections"))
             if problem:
                 return jsonify({"error": problem}), 400
-            line_total = (menu_item.price + extra_cost) * quantity
+            food_extras, food_extra_cost, problem = _price_food_extras(raw.get("mod_ids"))
+            if problem:
+                return jsonify({"error": problem}), 400
+            option_payload += food_extras
+            line_total = (menu_item.price + extra_cost + food_extra_cost) * quantity
 
             order_items.append(OrderItem(
                 menu_item_id=menu_item.id,
@@ -391,6 +429,11 @@ def api_create_order():
             total += line_total
         else:
             return jsonify({"error": "Unrecognised item type."}), 400
+
+    discount, discount_label, problem = _work_out_discount(total, data.get("discount"))
+    if problem:
+        return jsonify({"error": problem}), 400
+    total -= discount
 
     # The till sends the total it showed the customer. If a manager changed a
     # price in the meantime, stop rather than charge a different amount.
@@ -446,6 +489,8 @@ def api_create_order():
         payment_status=payment_status,
         order_status="Pending",
         total=total,
+        discount=discount,
+        discount_label=discount_label,
         amount_received=amount_received,
         change_due=change_due,
         points_earned=points_earned,
