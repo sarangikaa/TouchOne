@@ -96,6 +96,7 @@ function setStatus(status) {
     body: "status=" + encodeURIComponent(status)
   }).then(r => r.json()).then(data => {
     if (data.ok) window.location.reload();
+    else alert(data.error || "The status could not be changed.");
   });
 }
 </script>
