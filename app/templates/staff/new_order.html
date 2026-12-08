@@ -1,42 +1,63 @@
-{% extends "base.html" %}
-{% block title %}New Order — TouchOne{% endblock %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Till — TouchOne</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}">
+</head>
+<body>
+<header class="bar">
+  <strong class="brand">TouchOne</strong>
+  <span class="who">{{ current_user.name }}</span>
+  <span id="clock" class="clock"></span>
+  <nav>
+    <a href="{{ url_for('staff.dashboard') }}">My Orders</a>
+    {% if current_user.role == 'manager' %}<a href="{{ url_for('manager.dashboard') }}">Manager</a>{% endif %}
+    <a href="{{ url_for('auth.logout') }}">Log out</a>
+  </nav>
+</header>
 
-{% block nav_items %}
-  <a href="{{ url_for('staff.new_order') }}" class="active">+ New Order</a>
-  <a href="{{ url_for('staff.dashboard') }}">My Orders</a>
-  {% if current_user.role == 'manager' %}<a href="{{ url_for('manager.dashboard') }}">Manager Dashboard</a>{% endif %}
-{% endblock %}
-{% block mobile_nav_items %}
-  <option value="{{ url_for('staff.new_order') }}">+ New Order</option>
-  <option value="{{ url_for('staff.dashboard') }}">My Orders</option>
-{% endblock %}
+<main class="till">
+  <section class="order" aria-label="Current order">
+    <div id="tabs" class="tabs"></div>
+    <div id="order-info" class="info"></div>
+    <div id="lines" class="lines"></div>
+    <div id="totals" class="totals"></div>
+    <div class="keypad" aria-label="Number pad">
+      {% for k in ['7','8','9','4','5','6','1','2','3','0','00','C'] %}<button data-act="key" data-v="{{ k }}"{% if k == 'C' %} class="clear" aria-label="Clear number"{% endif %}>{{ k }}</button>{% endfor %}
+    </div>
+  </section>
 
-{% block content %}
-<div class="topbar">
-  <div>
-    <div class="eyebrow">New Order</div>
-    <h1>Take an Order</h1>
-  </div>
-  <a href="{{ url_for('staff.dashboard') }}" class="btn btn-outline">Cancel</a>
-</div>
+  <section class="menu" aria-label="Menu">
+    <div id="locations" class="locations"></div>
+    <div id="categories" class="categories"></div>
+    <div class="items-head">
+      <h1 id="items-title"></h1>
+      <input id="search" type="search" placeholder="Search the whole menu" aria-label="Search the whole menu" autocomplete="off">
+    </div>
+    <div id="items" class="items"></div>
+    <div id="functions" class="functions"></div>
+  </section>
+</main>
 
-<div class="wizard-progress" id="wizard-progress"></div>
-
-<div class="wizard-layout">
-  <div id="step-container" class="card"></div>
-
-  <div class="basket" id="basket-container"></div>
-</div>
+<div id="mobile-pay" class="mobile-pay"></div>
+<dialog id="dlg"></dialog>
+<div id="toast" class="toast" role="status"></div>
 
 <script>
-  window.ORDERS_LIST_URL = "{{ url_for('staff.dashboard') }}";
-  window.MENU_API_URL = "{{ url_for('staff.api_menu') }}";
-  window.MEMBERS_SEARCH_URL = "{{ url_for('staff.api_members_search') }}";
-  window.CREATE_MEMBER_URL = "{{ url_for('staff.api_create_member') }}";
-  window.POINTS_PER_POUND = {{ points_per_pound }};
-  window.POINT_VALUE = {{ point_value }};
-  window.CREATE_ORDER_URL = "{{ url_for('staff.api_create_order') }}";
-  window.RECEIPT_URL_TEMPLATE = "{{ url_for('staff.order_receipt', order_id=0) }}"; // "0" gets swapped for the real order id
+  window.TILL = {{ {
+    'userId': current_user.id,
+    'isManager': current_user.role == 'manager',
+    'pointsPerPound': points_per_pound,
+    'pointValue': point_value,
+    'api': url_for('staff.api_menu')[:-5],
+    'receipt': url_for('staff.order_receipt', order_id=0),
+    'flashes': get_flashed_messages(),
+  }|tojson }};
 </script>
-<script src="{{ url_for('static', filename='js/order.js') }}"></script>
-{% endblock %}
+<script src="{{ url_for('static', filename='js/pos.js') }}"></script>
+</body>
+</html>
