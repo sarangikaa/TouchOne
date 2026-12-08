@@ -1,63 +1,83 @@
-{% extends "base.html" %}
-{% block title %}Staff Dashboard — TouchOne{% endblock %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>My Orders — TouchOne</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}?v=2">
+</head>
+<body class="orders-page">
+<header class="bar">
+  <strong class="brand">My Orders</strong>
+  <span class="who">{{ current_user.name }}</span>
+  <nav>
+    <a class="to-till" href="{{ url_for('staff.new_order') }}">Back to till</a>
+  </nav>
+</header>
 
-{% block nav_items %}
-  <a href="{{ url_for('staff.new_order') }}">+ New Order</a>
-  <a href="{{ url_for('staff.dashboard') }}" class="active">My Orders</a>
-  {% if current_user.role == 'manager' %}<a href="{{ url_for('manager.dashboard') }}">Manager Dashboard</a>{% endif %}
-{% endblock %}
-{% block mobile_nav_items %}
-  <option value="{{ url_for('staff.new_order') }}">+ New Order</option>
-  <option value="{{ url_for('staff.dashboard') }}">My Orders</option>
-{% endblock %}
+<nav class="order-tabs" aria-label="Orders to show">
+  {% for key, label in [('ongoing', 'Ongoing (' ~ ongoing_count ~ ')'), ('delivered', 'Delivered'), ('cancelled', 'Cancelled')] %}
+  <a href="{{ url_for('staff.dashboard', tab=key) }}"{% if tab == key %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
 
-{% block content %}
-<div class="topbar">
-  <div>
-    <div class="eyebrow">Staff Order Dashboard</div>
-    <h1>My Orders</h1>
-  </div>
-  <a href="{{ url_for('staff.new_order') }}" class="btn btn-accent">+ New Order</a>
-</div>
-
-<div class="tab-row">
-  <a href="{{ url_for('staff.dashboard', tab='ongoing') }}" class="{{ 'active' if tab == 'ongoing' else '' }}">Ongoing</a>
-  <a href="{{ url_for('staff.dashboard', tab='delivered') }}" class="{{ 'active' if tab == 'delivered' else '' }}">Delivered</a>
-  <a href="{{ url_for('staff.dashboard', tab='cancelled') }}" class="{{ 'active' if tab == 'cancelled' else '' }}">Cancelled</a>
-</div>
-
-<div class="card">
-  {% if orders %}
-  <div class="table-wrap">
-    <table class="data-table">
-      <thead>
-        <tr>
-          <th>Order #</th><th>Date</th><th>Time</th><th>Items</th><th>Location</th>
-          <th>Table</th><th>Payment</th><th>Status</th><th class="num">Total</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for order in orders %}
-        <tr class="clickable" onclick="window.location='{{ url_for('staff.order_detail', order_id=order.id) }}'">
-          <td class="mono">{{ order.order_number }}</td>
-          <td>{{ order.created_at.strftime('%d %b %Y') }}</td>
-          <td>{{ order.created_at.strftime('%H:%M') }}</td>
-          <td>{{ order.items|length }} item{{ 's' if order.items|length != 1 else '' }}</td>
-          <td>{{ order.location.name }}</td>
-          <td>{{ order.table_number }}</td>
-          <td>{{ order.payment_method or '—' }}</td>
-          <td><span class="badge badge-{{ order.order_status|lower }}">{{ order.order_status }}</span></td>
-          <td class="num">£{{ '%.2f'|format(order.total) }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+<main class="cards">
+  {% for order in orders %}
+  <article class="card" data-url="{{ url_for('staff.update_status', order_id=order.id) }}">
+    <header>
+      <h2>{{ order.location.name }}, table {{ order.table_number }}</h2>
+      <span class="status {{ order.order_status|lower }}">{{ order.order_status }}</span>
+      <p>{{ order.order_number }}, <time datetime="{{ order.created_at.isoformat() }}Z">{{ order.created_at.strftime('%d %b, %H:%M') }}</time></p>
+    </header>
+    {% if order.allergen_list() %}<p class="note bad">Allergies: {{ order.allergen_list()|join(', ') }}</p>{% endif %}
+    <ul>
+      {% for item in order.items %}
+      <li><b>{{ item.quantity }}</b><span>{{ item.item_name }}{% if item.options_list() %}<small>{{ item.options_list()|map(attribute='name')|join(', ') }}</small>{% endif %}</span></li>
+      {% endfor %}
+    </ul>
+    <p class="sum"><span>{{ order.payment_method or '' }}{% if order.discount %}, {{ order.discount_label|lower }}{% endif %}</span><strong>£{{ '%.2f'|format(order.total) }}</strong></p>
+    <div class="actions">
+      {% for status in ['Preparing', 'Confirmed', 'Delivered'] %}
+      <button type="button" data-status="{{ status }}" aria-pressed="{{ 'true' if order.order_status == status else 'false' }}"{{ ' disabled' if order.order_status == status }}>{{ status }}</button>
+      {% endfor %}
+      <a class="btn receipt" target="_blank" href="{{ url_for('staff.order_receipt', order_id=order.id) }}">Print receipt</a>
+      {% if order.order_status != 'Cancelled' %}<button type="button" class="cancel" data-status="Cancelled">Cancel</button>{% endif %}
+    </div>
+    <p class="err" role="alert"></p>
+  </article>
   {% else %}
-  <div class="empty-state">
-    <div class="icon">🧾</div>
-    <p>No {{ tab }} orders yet.</p>
-  </div>
-  {% endif %}
-</div>
-{% endblock %}
+  <p class="empty">No {{ tab }} orders.</p>
+  {% endfor %}
+</main>
+
+<script>
+  document.querySelectorAll("time").forEach((t) => {
+    t.textContent = new Date(t.dateTime).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  });
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-status]");
+    if (!b) return;
+    // Cancelling needs a second tap, so a slip of the finger can't do it
+    if (b.dataset.status === "Cancelled" && !b.dataset.sure) {
+      b.dataset.sure = "1";
+      b.textContent = "Tap again to cancel";
+      setTimeout(() => { delete b.dataset.sure; b.textContent = "Cancel"; }, 4000);
+      return;
+    }
+    const card = b.closest(".card");
+    b.disabled = true;
+    let error = "That didn't save. Check the connection and try again.";
+    try {
+      const r = await fetch(card.dataset.url, { method: "POST", body: new URLSearchParams({ status: b.dataset.status }) });
+      const data = await r.json();
+      if (data.ok) return location.reload();
+      error = data.error || error;
+    } catch { /* show the message below */ }
+    card.querySelector(".err").textContent = error;
+    b.disabled = false;
+  });
+</script>
+</body>
+</html>
