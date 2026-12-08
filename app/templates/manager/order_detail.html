@@ -29,6 +29,7 @@
         <span class="mono">£{{ '%.2f'|format(item.total_price) }}</span>
       </div>
       {% endfor %}
+      {% if order.discount %}<div class="receipt-line"><span class="k">{{ order.discount_label }}</span><span class="mono">-£{{ '%.2f'|format(order.discount) }}</span></div>{% endif %}
       <div class="receipt-line" style="border-top:2px solid var(--border); font-weight:700; margin-top:8px; padding-top:12px;">
         <span>Total</span><span class="mono">£{{ '%.2f'|format(order.total) }}</span>
       </div>
