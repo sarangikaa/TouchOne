@@ -54,12 +54,12 @@ def create_app(config_object="config.Config"):
         seed_if_empty()
         from app.new_breakfast import add_new_breakfast
         add_new_breakfast()
+        from app.food_extras import add_food_extras
+        add_food_extras()
 
     return app
 
 
-# Columns added after the first release. db.create_all() only creates missing
-# tables, so existing databases get these columns added here.
 _NEW_COLUMNS = {
     "members": {
         "phone": "VARCHAR(30)",
@@ -82,6 +82,8 @@ _NEW_COLUMNS = {
     "orders": {
         "points_earned": "INTEGER NOT NULL DEFAULT 0",
         "points_redeemed": "INTEGER NOT NULL DEFAULT 0",
+        "discount": "NUMERIC(8, 2) NOT NULL DEFAULT 0",
+        "discount_label": "VARCHAR(30)",
     },
 }
 
