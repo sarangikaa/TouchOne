@@ -71,6 +71,7 @@
   <hr>
 
   <div class="totals">
+    {% if order.discount %}<div class="meta"><div class="row"><span>{{ order.discount_label }}</span><span>-£{{ '%.2f'|format(order.discount) }}</span></div></div>{% endif %}
     <div class="row"><span>TOTAL</span><span>£{{ '%.2f'|format(order.total) }}</span></div>
   </div>
   <hr>
