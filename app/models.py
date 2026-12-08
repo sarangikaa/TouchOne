@@ -7,17 +7,46 @@ from werkzeug.security import generate_password_hash, check_password_hash
 
 from app import db
 
+# The 14 allergens from the till, plus "Shellfish" and "Wheat", which TouchOne
+# already had and which must not be removed.
 ALLERGEN_OPTIONS = [
-    "Celery", "Dairy/Milk", "Eggs", "Fish", "Gluten", "Lupin", "Mustard",
-    "Nuts", "Peanuts", "Sesame", "Shellfish", "Soya", "Sulphites", "Wheat",
+    "Molluscs", "Eggs", "Lupin", "Soya", "Peanuts", "Gluten", "Mustard",
+    "Nuts", "Fish", "Milk", "Crustaceans", "Sesame", "Sulphites", "Celery",
+    "Shellfish", "Wheat",
 ]
+# Older orders (and older clients) say "Dairy/Milk" for Milk.
+ALLERGEN_ALIASES = {"Dairy/Milk": "Milk"}
 
-MENU_CATEGORIES = [
-    "Hot Drinks", "Drinks", "Fillings", "Sandwiches", "Sandwich Extras", "Bread",
+# Category buttons on the till, in order, and the menu categories behind each.
+# "Drinks", "Sandwiches" and "Fillings" are the original category names and are
+# left as they were; only the button label differs.
+TILL_CATEGORIES = [
+    ("Hot Drinks", ["Hot Drinks"]),
+    ("Cold Drinks", ["Drinks"]),
+    ("Pastries", ["Pastries"]),
+    ("Old Breakfast", ["Old Breakfast"]),
+    ("New Breakfast", ["New Breakfast"]),
+    ("Dessert", ["Dessert"]),
+    ("Café Mains", ["Café Mains"]),
+    ("Grills", ["Grills"]),
+    ("Pre-Event Food", ["Pre-Event Food"]),
+    ("Kids Food", ["Kids Food"]),
+    ("Salads", ["Salads"]),
+    ("Other", ["Other"]),
+    ("Grab & Go", ["Grab & Go"]),
+    ("Deli", ["Deli", "Sandwiches", "Fillings"]),
+    ("Pizza", ["Pizza"]),
+    ("Fruit", ["Fruit"]),
+    ("Extras", ["Extras"]),
 ]
+DRINK_CATEGORIES = ("Hot Drinks", "Drinks")
+# Parts of a built sandwich, never sold on their own
+SANDWICH_PART_CATEGORIES = ("Fillings", "Sandwich Extras", "Bread")
+
+MENU_CATEGORIES = [c for _, sources in TILL_CATEGORIES for c in sources] + ["Sandwich Extras", "Bread"]
 
 ORDER_STATUSES = ["Pending", "Preparing", "Confirmed", "Delivered", "Cancelled"]
-PAYMENT_METHODS = ["Card", "Cash", "Member Points"]
+PAYMENT_METHODS = ["Card", "Cash", "Member Points", "Credit Account"]
 
 # Loyalty points rules — change these to tune the scheme.
 # Members earn POINTS_PER_POUND points for every whole £1 spent by card or cash,
@@ -37,6 +66,7 @@ class User(db.Model, UserMixin):
     name = db.Column(db.String(120), nullable=False)
     active = db.Column(db.Boolean, default=True, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    last_read_message_id = db.Column(db.Integer, nullable=False, default=0, server_default="0")
 
     orders = db.relationship("Order", backref="staff", lazy=True)
 
@@ -69,8 +99,49 @@ class Member(db.Model):
     password_hash = db.Column(db.String(255), nullable=True)
     active = db.Column(db.Boolean, default=True, nullable=False)
     joined_at = db.Column(db.DateTime, default=datetime.utcnow)
+    # Credit account: the customer orders now and pays later, up to the limit
+    credit_enabled = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())
+    credit_limit = db.Column(db.Numeric(8, 2), nullable=False, default=0, server_default="0")
 
     orders = db.relationship("Order", backref="member", lazy=True)
+    credit_transactions = db.relationship("CreditTransaction", backref="member", lazy=True)
+
+    @property
+    def credit_balance(self):
+        """What the customer owes right now."""
+        total = db.session.query(db.func.sum(CreditTransaction.amount)).filter_by(member_id=self.id).scalar()
+        return Decimal(str(total or 0)).quantize(Decimal("0.01"))
+
+    @property
+    def credit_available(self):
+        return Decimal(self.credit_limit or 0) - self.credit_balance
+
+
+class CreditTransaction(db.Model):
+    """One line on a customer's credit account. Positive = owes more, negative = paid off."""
+    __tablename__ = "credit_transactions"
+
+    id = db.Column(db.Integer, primary_key=True)
+    member_id = db.Column(db.Integer, db.ForeignKey("members.id"), nullable=False, index=True)
+    order_id = db.Column(db.Integer, db.ForeignKey("orders.id"), nullable=True)
+    staff_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    amount = db.Column(db.Numeric(8, 2), nullable=False)
+    note = db.Column(db.String(120), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    staff = db.relationship("User")
+
+
+class Message(db.Model):
+    """Team message board, shared by everyone who can log in."""
+    __tablename__ = "messages"
+
+    id = db.Column(db.Integer, primary_key=True)
+    sender_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    body = db.Column(db.String(500), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    sender = db.relationship("User")
 
 
 class Location(db.Model):
@@ -92,6 +163,22 @@ class MenuItem(db.Model):
     price = db.Column(db.Numeric(6, 2), nullable=False, default=0)
     active = db.Column(db.Boolean, default=True, nullable=False)
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    description = db.Column(db.Text, nullable=True)
+    section = db.Column(db.String(60), nullable=True)  # sub-heading, e.g. "Morning Treats"
+    dietary = db.Column(db.String(120), nullable=True)  # e.g. "Gluten-free, Vegan"
+    # None = nobody has recorded allergens yet; "" = checked, contains none
+    allergens = db.Column(db.String(255), nullable=True)
+    modifiers = db.Column(db.Text, nullable=True)  # JSON list of choice groups, see app/new_breakfast.py
+    extra_price = db.Column(db.Numeric(6, 2), nullable=True)  # each choice beyond the included number
+    price_pending = db.Column(db.Boolean, nullable=False, default=False, server_default=db.false())  # can't be sold yet
+
+    def allergen_list(self):
+        if self.allergens is None:
+            return None
+        return [a for a in self.allergens.split(",") if a]
+
+    def modifier_groups(self):
+        return json.loads(self.modifiers) if self.modifiers else []
 
 
 class DrinkOption(db.Model):
@@ -144,7 +231,7 @@ class OrderItem(db.Model):
     order_id = db.Column(db.Integer, db.ForeignKey("orders.id"), nullable=False)
     menu_item_id = db.Column(db.Integer, db.ForeignKey("menu_items.id"), nullable=True)
     item_name = db.Column(db.String(120), nullable=False)
-    item_type = db.Column(db.String(20), nullable=False, default="drink")  # drink | sandwich
+    item_type = db.Column(db.String(20), nullable=False, default="drink")  # drink | sandwich | item
     base_price = db.Column(db.Numeric(6, 2), nullable=False, default=0)
     quantity = db.Column(db.Integer, nullable=False, default=1)
     total_price = db.Column(db.Numeric(8, 2), nullable=False, default=0)
