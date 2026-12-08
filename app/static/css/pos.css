@@ -157,3 +157,46 @@ dialog .keypad { border-radius: var(--r); background: none; padding: 0; gap: 4px
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 .df .qty { flex: 0 0 32px; align-self: center; text-align: center; font-size: 19px; }
 .df .main { flex: 4; }
+
+.order > .keypad { grid-template-columns: repeat(6, 1fr); }
+.order > .keypad button { grid-column: span 2; }
+.order > .keypad .clear { grid-column: span 1; }
+.line { display: grid; grid-template-columns: 1fr 48px; }
+.line > button:first-child { grid-template-columns: 24px 1fr auto; padding-right: 4px; }
+.line > .remove { display: block; padding: 0; text-align: center; color: var(--bad-ink); font-size: 18px; font-weight: 700; }
+.line .tools { grid-column: 1 / -1; padding-left: 36px; }
+.totals .off { color: var(--green); font-weight: 600; }
+.item[aria-pressed=true] { background: var(--blue); border-color: var(--blue); color: #fff; }
+.item[aria-pressed=true] * { color: #fff; }
+.item[aria-pressed=true] .tag { color: var(--ink); }
+
+.orders-page { height: auto; min-height: 100%; }
+.bar .to-till { background: var(--green); font-weight: 600; padding: 11px 20px; }
+.order-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--gap); padding: var(--gap); position: sticky; top: 0; background: var(--surface); }
+.order-tabs a { min-height: 50px; display: grid; place-items: center; border-radius: var(--r); background: var(--blue); color: #fff; font-weight: 600; text-decoration: none; }
+.order-tabs [aria-current] { background: var(--red); }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 10px; padding: var(--gap); }
+.cards .empty { grid-column: 1 / -1; font-size: 17px; }
+.card { display: flex; flex-direction: column; gap: 10px; padding: 14px; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
+.card header { display: grid; grid-template-columns: 1fr auto; gap: 2px 10px; align-items: start; }
+.card h2 { font-size: 19px; }
+.card header p { color: var(--soft); }
+.status { padding: 3px 10px; border-radius: 5px; font-weight: 600; background: var(--warn-bg); color: var(--warn-ink); }
+.status.confirmed, .status.delivered { background: #d9efe1; color: #175232; }
+.status.preparing { background: #dcebf8; color: #1d4c7c; }
+.status.cancelled { background: var(--bad-bg); color: var(--bad-ink); }
+.card ul { list-style: none; margin: 0; padding: 8px 0; border-block: 1px solid var(--line); display: grid; gap: 7px; flex: 1; align-content: start; }
+.card li { display: grid; grid-template-columns: 26px 1fr; font-weight: 600; }
+.card li small { display: block; color: var(--soft); font-size: 14px; font-weight: 500; }
+.card .sum { display: flex; justify-content: space-between; align-items: baseline; color: var(--soft); }
+.card .sum strong { font-size: 20px; color: var(--ink); }
+.actions { display: grid; grid-template-columns: repeat(6, 1fr); gap: var(--gap); }
+.actions > * { grid-column: span 2; min-height: 50px; padding: 4px; font-weight: 600; background: var(--lilac); }
+.actions [aria-pressed=true] { background: var(--green); color: #fff; opacity: 1; }
+.actions .receipt, .actions .cancel { grid-column: span 3; }
+.actions .receipt:last-child { grid-column: 1 / -1; }
+.actions .receipt { background: var(--yellow); }
+.actions .cancel { background: #fff; border: 2px solid var(--red); color: var(--red); }
+.actions .cancel[data-sure] { background: var(--red); color: #fff; }
+.item.compact { min-height: 46px; padding: 5px 9px; font-size: 14px; }
+.grid:not(.detailed) .item.compact .top { flex-direction: row; justify-content: space-between; align-items: center; }
