@@ -6,12 +6,12 @@ from flask_login import login_required, current_user
 
 from app import db
 from app.models import (
-    Location, MenuItem, DrinkOption, Order, OrderItem, Member,
-    ALLERGEN_OPTIONS, ORDER_STATUSES, PAYMENT_METHODS, POINTS_PER_POUND, POINT_VALUE,
+    Location, MenuItem, DrinkOption, Order, OrderItem, Member, CreditTransaction, Message,
+    ALLERGEN_OPTIONS, ALLERGEN_ALIASES, TILL_CATEGORIES, DRINK_CATEGORIES, SANDWICH_PART_CATEGORIES, ORDER_STATUSES, PAYMENT_METHODS, POINTS_PER_POUND, POINT_VALUE,
 )
 from app.utils import (
     role_required, next_order_number, next_member_number, normalise_phone,
-    points_earned_for, points_needed_for,
+    points_earned_for, points_needed_for, parse_money,
 )
 
 staff_bp = Blueprint("staff", __name__, url_prefix="/staff")
@@ -19,9 +19,6 @@ staff_bp = Blueprint("staff", __name__, url_prefix="/staff")
 ONGOING_STATUSES = ["Pending", "Preparing", "Confirmed"]
 
 
-# ---------------------------------------------------------------------------
-# Pages
-# ---------------------------------------------------------------------------
 
 @staff_bp.route("/dashboard")
 @login_required
@@ -77,6 +74,13 @@ def update_status(order_id):
     if status not in ORDER_STATUSES:
         abort(400)
     previous = order.order_status
+    if order.payment_method == "Credit Account" and order.member and previous != status:
+        if status == "Cancelled":
+            _add_credit(order.member, -order.total, f"Order {order.order_number} cancelled", order)
+        elif previous == "Cancelled":
+            if order.member.credit_available < order.total:
+                return jsonify({"error": "This customer no longer has enough credit to reopen the order."}), 400
+            _add_credit(order.member, order.total, f"Order {order.order_number} reopened", order)
     if order.member and previous != status:
         if status == "Cancelled":
             # Give back points spent on this order and take back points earned
@@ -90,9 +94,6 @@ def update_status(order_id):
     return jsonify({"ok": True, "status": order.order_status})
 
 
-# ---------------------------------------------------------------------------
-# JSON API used by the order wizard (order.js)
-# ---------------------------------------------------------------------------
 
 def _decimal_to_float(value):
     return float(value) if isinstance(value, Decimal) else value
@@ -105,6 +106,13 @@ def _apply_order_points(order, reverse):
     member.points = max(0, member.points + sign * ((order.points_earned or 0) - (order.points_redeemed or 0)))
 
 
+def _add_credit(member, amount, note, order=None):
+    db.session.add(CreditTransaction(
+        member_id=member.id, order_id=order.id if order else None,
+        staff_id=current_user.id, amount=amount, note=note,
+    ))
+
+
 def _member_json(m):
     return {
         "id": m.id,
@@ -112,7 +120,53 @@ def _member_json(m):
         "name": m.name,
         "phone": m.phone or "",
         "points": m.points or 0,
+        "credit_enabled": bool(m.credit_enabled),
+        "credit_limit": float(m.credit_limit or 0),
+        "credit_balance": float(m.credit_balance),
     }
+
+
+def _menu_item_json(i):
+    if i.category in DRINK_CATEGORIES:
+        kind = "drink"
+    elif i.category == "Fillings":
+        kind = "sandwich"
+    else:
+        kind = "item"
+    return {
+        "id": i.id, "kind": kind, "name": i.name, "price": _decimal_to_float(i.price),
+        "description": i.description or "", "section": i.section or "", "dietary": i.dietary or "",
+        "allergens": i.allergen_list(), "modifiers": i.modifier_groups(),
+        "extra_price": _decimal_to_float(i.extra_price), "price_pending": bool(i.price_pending),
+    }
+
+
+def _price_selections(menu_item, selections):
+    """Check the choices made for an item against its modifier groups.
+    Returns (options, extra cost, error message)."""
+    selections = selections if isinstance(selections, dict) else {}
+    options, cost = [], Decimal("0.00")
+    for group in menu_item.modifier_groups():
+        only_if = group.get("only_if")  # e.g. ask for egg style only when Eggs was picked
+        if only_if and only_if["option"] not in (selections.get(only_if["group"]) or []):
+            continue
+        chosen = selections.get(group["id"]) or []
+        if not isinstance(chosen, list) or len(set(map(str, chosen))) != len(chosen) \
+                or any(c not in group["options"] for c in chosen):
+            return None, None, f"Please check the choices for {menu_item.name}."
+        if len(chosen) < group["min"]:
+            return None, None, f"{menu_item.name}: choose {group['name'].lower()}."
+        for n, choice in enumerate(chosen):
+            if n < group["included"]:
+                options.append({"name": f"{group['label']}: {choice}" if group.get("label") else choice, "price": 0.0})
+                continue
+            if not group.get("paid_extras"):
+                return None, None, f"{menu_item.name}: too many choices for {group['name'].lower()}."
+            if menu_item.extra_price is None:
+                return None, None, f"The price for extras on {menu_item.name} has not been set yet."
+            options.append({"name": f"Extra: {choice}", "price": float(menu_item.extra_price)})
+            cost += menu_item.extra_price
+    return options, cost, None
 
 
 @staff_bp.route("/api/menu")
@@ -126,7 +180,18 @@ def api_menu():
 
     def items_for(category):
         rows = MenuItem.query.filter_by(category=category, active=True).order_by(MenuItem.name).all()
-        return [{"id": i.id, "name": i.name, "price": _decimal_to_float(i.price)} for i in rows]
+        return [
+            {"id": i.id, "name": i.name, "price": _decimal_to_float(i.price), "allergens": i.allergen_list()}
+            for i in rows
+        ]
+
+    def till_items(sources):
+        found = []
+        for source in sources:
+            # New Breakfast keeps the printed menu's order; everything else is A-Z as before
+            order = MenuItem.id if source == "New Breakfast" else MenuItem.name
+            found += MenuItem.query.filter_by(category=source, active=True).order_by(order).all()
+        return [_menu_item_json(i) for i in found]
 
     drink_options = [
         {"id": o.id, "name": o.name, "price": _decimal_to_float(o.price_adjustment)}
@@ -142,6 +207,7 @@ def api_menu():
         "extras": items_for("Sandwich Extras"),
         "drink_options": drink_options,
         "allergens": ALLERGEN_OPTIONS,
+        "categories": [{"name": label, "items": till_items(sources)} for label, sources in TILL_CATEGORIES],
     })
 
 
@@ -220,6 +286,7 @@ def api_create_order():
 
     allergy_status = bool(data.get("allergy_status"))
     allergens = data.get("allergens") or []
+    allergens = [ALLERGEN_ALIASES.get(a, a) for a in allergens]
     allergens = [a for a in allergens if a in ALLERGEN_OPTIONS]
     if not allergy_status:
         allergens = []
@@ -235,17 +302,24 @@ def api_create_order():
         return jsonify({"error": "Please choose a payment method."}), 400
     if payment_method == "Member Points" and not member:
         return jsonify({"error": "Select a member to pay with points."}), 400
+    if payment_method == "Credit Account" and (not member or not member.credit_enabled):
+        return jsonify({"error": "Choose a customer who has a credit account."}), 400
 
     order_items = []
     total = Decimal("0.00")
 
     for raw in raw_items:
         item_type = raw.get("type")
-        quantity = max(1, int(raw.get("quantity", 1)))
+        try:
+            quantity = int(raw.get("quantity", 1))
+        except (TypeError, ValueError):
+            quantity = 0
+        if not 1 <= quantity <= 99:
+            return jsonify({"error": "Quantity must be between 1 and 99."}), 400
 
         if item_type == "drink":
             menu_item = MenuItem.query.get(raw.get("menu_item_id"))
-            if not menu_item or not menu_item.active or menu_item.category not in ("Hot Drinks", "Drinks"):
+            if not menu_item or not menu_item.active or menu_item.category not in DRINK_CATEGORIES:
                 return jsonify({"error": "One of the drinks selected is no longer available."}), 400
 
             option_ids = raw.get("option_ids") or []
@@ -293,8 +367,36 @@ def api_create_order():
                 options=json.dumps(option_payload),
             ))
             total += line_total
+        elif item_type == "item":
+            menu_item = MenuItem.query.get(raw.get("menu_item_id"))
+            if not menu_item or not menu_item.active or menu_item.category in DRINK_CATEGORIES + SANDWICH_PART_CATEGORIES:
+                return jsonify({"error": "One of the items selected is no longer available."}), 400
+            if menu_item.price_pending:
+                return jsonify({"error": f"{menu_item.name} has no price yet. A manager can set it under Menu."}), 400
+
+            option_payload, extra_cost, problem = _price_selections(menu_item, raw.get("selections"))
+            if problem:
+                return jsonify({"error": problem}), 400
+            line_total = (menu_item.price + extra_cost) * quantity
+
+            order_items.append(OrderItem(
+                menu_item_id=menu_item.id,
+                item_name=menu_item.name,
+                item_type="item",
+                base_price=menu_item.price,
+                quantity=quantity,
+                total_price=line_total,
+                options=json.dumps(option_payload),
+            ))
+            total += line_total
         else:
             return jsonify({"error": "Unrecognised item type."}), 400
+
+    # The till sends the total it showed the customer. If a manager changed a
+    # price in the meantime, stop rather than charge a different amount.
+    if data.get("expected_total") is not None and parse_money(data["expected_total"]) != total:
+        return jsonify({"error": "A menu price has changed. Check the new total and take payment again.",
+                        "menu_changed": True}), 409
 
     amount_received = None
     change_due = None
@@ -311,14 +413,17 @@ def api_create_order():
             }), 400
         payment_status = "Paid (Points)"
     elif payment_method == "Cash":
-        try:
-            amount_received = Decimal(str(data.get("amount_received", "0")))
-        except Exception:
+        amount_received = parse_money(data.get("amount_received", "0"))
+        if amount_received is None:
             return jsonify({"error": "Enter a valid cash amount."}), 400
         if amount_received < total:
             return jsonify({"error": "Amount received is less than the order total."}), 400
         change_due = amount_received - total
         payment_status = "Paid"
+    elif payment_method == "Credit Account":
+        if member.credit_available < total:
+            return jsonify({"error": f"Over the credit limit: £{max(member.credit_available, 0):.2f} available."}), 400
+        payment_status = "On Account"
     else:
         # Card — demo mode uses a clearly labelled simulated payment
         if not data.get("payment_confirmed"):
@@ -350,10 +455,14 @@ def api_create_order():
     if member:
         member.points = (member.points or 0) + points_earned - points_redeemed
     db.session.add(order)
+    if payment_method == "Credit Account":
+        db.session.flush()
+        _add_credit(member, total, f"Order {order.order_number}", order)
     db.session.commit()
 
     return jsonify({
         "ok": True,
+        "change_due": _decimal_to_float(change_due),
         "order_id": order.id,
         "order_number": order.order_number,
         "total": _decimal_to_float(total),
@@ -361,3 +470,114 @@ def api_create_order():
         "points_redeemed": points_redeemed,
         "member_points": member.points if member else None,
     })
+
+
+
+@staff_bp.route("/api/orders/recent")
+@login_required
+@role_required("staff", "manager")
+def api_recent_orders():
+    rows = Order.query.filter_by(staff_id=current_user.id).order_by(Order.id.desc()).limit(12).all()
+    return jsonify({"orders": [{
+        "id": o.id, "order_number": o.order_number, "total": float(o.total), "table": o.table_number,
+        "location": o.location.name, "time": o.created_at.isoformat() + "Z", "status": o.order_status,
+    } for o in rows]})
+
+
+@staff_bp.route("/api/members/<int:member_id>")
+@login_required
+@role_required("staff", "manager")
+def api_member(member_id):
+    return jsonify({"member": _member_json(Member.query.get_or_404(member_id))})
+
+
+@staff_bp.route("/api/credit")
+@login_required
+@role_required("staff", "manager")
+def api_credit_accounts():
+    owing = db.session.query(CreditTransaction.member_id)
+    rows = Member.query.filter(
+        db.or_(Member.credit_enabled == True, Member.id.in_(owing))  # noqa: E712
+    ).order_by(Member.name).all()
+    accounts = [_member_json(m) for m in rows]
+    return jsonify({"accounts": accounts, "total_owed": round(sum(a["credit_balance"] for a in accounts), 2)})
+
+
+def _credit_detail(member):
+    rows = (CreditTransaction.query.filter_by(member_id=member.id)
+            .order_by(CreditTransaction.id.desc()).limit(30).all())
+    return jsonify({"member": _member_json(member), "transactions": [{
+        "amount": float(t.amount), "note": t.note, "staff": t.staff.name, "time": t.created_at.isoformat() + "Z",
+    } for t in rows]})
+
+
+@staff_bp.route("/api/credit/<int:member_id>")
+@login_required
+@role_required("staff", "manager")
+def api_credit_account(member_id):
+    return _credit_detail(Member.query.get_or_404(member_id))
+
+
+@staff_bp.route("/api/credit/<int:member_id>/payment", methods=["POST"])
+@login_required
+@role_required("staff", "manager")
+def api_credit_payment(member_id):
+    """The customer pays off some or all of what they owe."""
+    member = Member.query.get_or_404(member_id)
+    data = request.get_json(force=True, silent=True) or {}
+    amount = parse_money(data.get("amount"))
+    if not amount:
+        return jsonify({"error": "Enter the amount being paid."}), 400
+    if amount > member.credit_balance:
+        return jsonify({"error": f"The customer only owes £{member.credit_balance:.2f}."}), 400
+    if data.get("method") not in ("Cash", "Card"):
+        return jsonify({"error": "Choose cash or card."}), 400
+    _add_credit(member, -amount, f"Paid by {data['method'].lower()}")
+    db.session.commit()
+    return _credit_detail(member)
+
+
+@staff_bp.route("/api/credit/<int:member_id>/settings", methods=["POST"])
+@login_required
+@role_required("manager")
+def api_credit_settings(member_id):
+    """Only managers decide who gets credit and how much."""
+    member = Member.query.get_or_404(member_id)
+    data = request.get_json(force=True, silent=True) or {}
+    limit = parse_money(data.get("limit"))
+    if limit is None:
+        return jsonify({"error": "Enter a valid credit limit."}), 400
+    member.credit_enabled = bool(data.get("enabled"))
+    member.credit_limit = limit
+    db.session.commit()
+    return _credit_detail(member)
+
+
+@staff_bp.route("/api/messages", methods=["GET", "POST"])
+@login_required
+@role_required("staff", "manager")
+def api_messages():
+    if request.method == "POST":
+        body = str((request.get_json(force=True, silent=True) or {}).get("body") or "").strip()
+        if not body or len(body) > 500:
+            return jsonify({"error": "Write a message of up to 500 characters."}), 400
+        db.session.add(Message(sender_id=current_user.id, body=body))
+        db.session.commit()
+    rows = Message.query.order_by(Message.id.desc()).limit(50).all()
+    if rows:
+        current_user.last_read_message_id = rows[0].id
+        db.session.commit()
+    return jsonify({"messages": [{
+        "sender": m.sender.name, "mine": m.sender_id == current_user.id, "body": m.body,
+        "time": m.created_at.isoformat() + "Z",
+    } for m in reversed(rows)]})
+
+
+@staff_bp.route("/api/messages/unread")
+@login_required
+@role_required("staff", "manager")
+def api_messages_unread():
+    count = Message.query.filter(
+        Message.id > (current_user.last_read_message_id or 0), Message.sender_id != current_user.id
+    ).count()
+    return jsonify({"unread": count})
