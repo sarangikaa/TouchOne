@@ -11,7 +11,7 @@ def index():
     if current_user.is_authenticated:
         if isinstance(current_user, User) and current_user.is_manager:
             return redirect(url_for("manager.dashboard"))
-        return redirect(url_for("staff.dashboard"))
+        return redirect(url_for("staff.new_order"))
     return redirect(url_for("auth.login"))
 
 
@@ -20,7 +20,7 @@ def login():
     if current_user.is_authenticated:
         if isinstance(current_user, User) and current_user.is_manager:
             return redirect(url_for("manager.dashboard"))
-        return redirect(url_for("staff.dashboard"))
+        return redirect(url_for("staff.new_order"))
 
     role = request.args.get("role", "staff")
     if role not in ("staff", "manager"):
@@ -58,7 +58,7 @@ def login():
 
         if user.is_manager:
             return redirect(url_for("manager.dashboard"))
-        return redirect(url_for("staff.dashboard"))
+        return redirect(url_for("staff.new_order"))
 
     return render_template("auth/login.html", role=role, username="")
 
