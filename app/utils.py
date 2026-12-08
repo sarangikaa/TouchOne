@@ -24,6 +24,18 @@ def role_required(*roles):
     return decorator
 
 
+def parse_money(raw):
+    """Turn user input into pounds and pence, or None if it isn't a sensible amount."""
+    from decimal import Decimal, InvalidOperation
+    try:
+        value = Decimal(str(raw).strip())
+        if not value.is_finite() or value < 0 or value > 9999:
+            return None
+        return value.quantize(Decimal("0.01"))
+    except InvalidOperation:
+        return None
+
+
 def next_order_number():
     """Generate the next sequential order number, e.g. #10007."""
     from app import db
