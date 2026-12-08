@@ -386,19 +386,55 @@ def test_create_your_own_and_paid_extras(client):
     assert _breakfast(client, menu, name, items=["Bacon", "Sausage", "Eggs"]).status_code == 400  # no egg style
     assert _breakfast(client, menu, name, items=["Bacon", "Sausage", "Eggs"], eggs=["Fried"]).get_json()["total"] == 5.0
     four = ["Bacon", "Sausage", "Mushrooms", "Hash brown"]
-    assert _breakfast(client, menu, name, items=four).status_code == 400  # extra price not set
+    assert _breakfast(client, menu, name, items=four).get_json()["total"] == 6.0  # 1.00 for the 4th
     item = _item(menu, "New Breakfast", name)
     client.post(f"/manager/menu/{item['id']}/details", data={"extra_price": "1.25", "description": "x"})
     assert _breakfast(client, menu, name, items=four).get_json()["total"] == 6.25
 
 
-def test_omelette_needs_a_price_first(client):
+def test_omelette_price_can_be_changed_by_manager(client):
     login(client, "manager", "Manager#1", "password123")
     menu = client.get("/staff/api/menu").get_json()
     name = "Three-Egg Free-Range Omelette"
-    assert _breakfast(client, menu, name).status_code == 400
+    assert _breakfast(client, menu, name).get_json()["total"] == 8.5
     client.post(f"/manager/menu/{_item(menu, 'New Breakfast', name)['id']}/update", data={"name": name, "price": "7.50"})
+    with client.application.app_context():  # a restart must not undo the manager's price or add extras twice
+        from app.food_extras import add_food_extras
+        add_food_extras()
+    menu = client.get("/staff/api/menu").get_json()
     assert _breakfast(client, menu, name, fillings=["Onion"]).get_json()["total"] == 7.5
+    assert len(next(c for c in menu["categories"] if c["name"] == "Extras")["items"]) == 27
+
+
+def test_food_extras_and_leave_outs(client):
+    login(client, "staff", "staff1", "staffpass123")
+    menu = client.get("/staff/api/menu").get_json()
+    tuna, white = next(f for f in menu["fillings"] if f["name"] == "Tuna"), next(b for b in menu["bread"] if b["name"] == "White")
+    mods = [_item(menu, "Extras", n)["id"] for n in ("Extra pickles", "No tomato")]
+    line = {"type": "sandwich", "filling_id": tuna["id"], "bread_id": white["id"], "mod_ids": mods, "quantity": 2}
+    r = _order(client, menu, [line]).get_json()
+    assert r["total"] == 8.6  # (3.80 + 0.50) x 2
+    page = client.get("/staff/dashboard").data
+    assert b"Extra pickles, No tomato" in page
+    assert _order(client, menu, [{**line, "mod_ids": [tuna["id"]]}]).status_code == 400
+
+
+def test_discounts(client):
+    login(client, "staff", "staff1", "staffpass123")
+    menu = client.get("/staff/api/menu").get_json()
+    line = [{"type": "item", "menu_item_id": _item(menu, "New Breakfast", "Full Vegan Breakfast")["id"]}]  # 10.00
+
+    def total(kind, value):
+        r = _order(client, menu, line, discount={"type": kind, "value": value})
+        return r.get_json().get("total"), r.status_code
+
+    assert total("percent", 15) == (8.5, 200)
+    assert total("amount", "2.50") == (7.5, 200)
+    assert total("amount", "99") == (0.0, 200)
+    assert total("percent", 101)[1] == 400
+    assert total("amount", "-5")[1] == 400
+    r = _order(client, menu, line, discount={"type": "percent", "value": 10}).get_json()
+    assert b"Discount 10%" in client.get(f"/staff/orders/{r['order_id']}/receipt").data
 
 
 def test_changed_price_stops_the_sale(client):
