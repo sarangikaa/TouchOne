@@ -10,9 +10,9 @@ from flask_login import login_required, current_user
 
 from app import db
 from app.models import (
-    Order, OrderItem, Location, MenuItem, DrinkOption, User, Member, MENU_CATEGORIES
+    Order, OrderItem, Location, MenuItem, DrinkOption, User, Member, MENU_CATEGORIES, ALLERGEN_OPTIONS
 )
-from app.utils import role_required, next_member_number, normalise_phone
+from app.utils import role_required, next_member_number, normalise_phone, parse_money
 from app.sales_utils import resolve_range, sales_summary, day_bounds
 
 manager_bp = Blueprint("manager", __name__, url_prefix="/manager")
@@ -21,9 +21,7 @@ manager_bp = Blueprint("manager", __name__, url_prefix="/manager")
 CURRENT_STATUSES = ["Pending", "Preparing", "Confirmed"]
 
 
-# ---------------------------------------------------------------------------
-# Dashboard
-# ---------------------------------------------------------------------------
+
 
 @manager_bp.route("/dashboard")
 @login_required
@@ -52,6 +50,7 @@ def dashboard():
         "manager/dashboard.html",
         summary=summary,
         card_total=card_total,
+        credit_total=summary["payment_totals"].get("Credit Account", Decimal("0.00")),
         member_total=member_total,
         products=products_sorted,
         locations=locations_sorted,
@@ -60,9 +59,6 @@ def dashboard():
     )
 
 
-# ---------------------------------------------------------------------------
-# Sales History
-# ---------------------------------------------------------------------------
 
 @manager_bp.route("/sales-history")
 @login_required
@@ -90,9 +86,7 @@ def sales_history():
     )
 
 
-# ---------------------------------------------------------------------------
-# Reports
-# ---------------------------------------------------------------------------
+
 
 @manager_bp.route("/reports")
 @login_required
@@ -224,9 +218,7 @@ def export_xlsx():
     )
 
 
-# ---------------------------------------------------------------------------
-# Orders management
-# ---------------------------------------------------------------------------
+
 
 @manager_bp.route("/orders")
 @login_required
@@ -280,9 +272,6 @@ def order_detail(order_id):
     return render_template("manager/order_detail.html", order=order)
 
 
-# ---------------------------------------------------------------------------
-# Members
-# ---------------------------------------------------------------------------
 
 @manager_bp.route("/members")
 @login_required
@@ -345,9 +334,7 @@ def member_toggle(member_id):
     return jsonify({"ok": True, "active": member.active})
 
 
-# ---------------------------------------------------------------------------
-# Staff accounts (the people who log in and take orders)
-# ---------------------------------------------------------------------------
+
 
 @manager_bp.route("/staff")
 @login_required
@@ -435,9 +422,7 @@ def staff_reset_password(user_id):
     return redirect(url_for("manager.staff_list"))
 
 
-# ---------------------------------------------------------------------------
-# Menu Management
-# ---------------------------------------------------------------------------
+
 
 @manager_bp.route("/menu")
 @login_required
@@ -448,7 +433,8 @@ def menu():
     }
     drink_options = DrinkOption.query.order_by(DrinkOption.name).all()
     return render_template(
-        "manager/menu.html", items_by_category=items_by_category, categories=MENU_CATEGORIES, drink_options=drink_options
+        "manager/menu.html", items_by_category=items_by_category, categories=MENU_CATEGORIES, drink_options=drink_options,
+        allergen_options=ALLERGEN_OPTIONS,
     )
 
 
@@ -475,6 +461,52 @@ def menu_add():
     return redirect(url_for("manager.menu"))
 
 
+@manager_bp.route("/menu/add-many", methods=["POST"])
+@login_required
+@role_required("manager")
+def menu_add_many():
+    """Add a whole list at once: one item per line, price at the end ("Beans on toast 4.50")."""
+    category = request.form.get("category")
+    if category not in MENU_CATEGORIES:
+        abort(400)
+    new_items, bad_lines = [], []
+    for line in request.form.get("lines", "").splitlines():
+        if not line.strip():
+            continue
+        name, _, price = line.strip().rpartition(" ")
+        name, price = name.strip(" ,-–—\t"), parse_money(price.lstrip("£"))
+        if not name or len(name) > 120 or price is None:
+            bad_lines.append(line.strip())
+        else:
+            new_items.append(MenuItem(name=name, category=category, price=price, active=True))
+    if bad_lines or not new_items:
+        flash("Nothing was added. Each line needs a name then a price. Check: " + ("; ".join(bad_lines[:5]) or "the list is empty"), "error")
+    else:
+        db.session.add_all(new_items)
+        db.session.commit()
+        flash(f"Added {len(new_items)} items to {category}.", "success")
+    return redirect(url_for("manager.menu"))
+
+
+@manager_bp.route("/menu/<int:item_id>/details", methods=["POST"])
+@login_required
+@role_required("manager")
+def menu_details(item_id):
+    """Allergens, description and the price of paid extras."""
+    item = MenuItem.query.get_or_404(item_id)
+    item.description = request.form.get("description", "").strip() or None
+    chosen = [a for a in ALLERGEN_OPTIONS if a in request.form.getlist("allergens")]
+    if chosen:
+        item.allergens = ",".join(chosen)
+    else:
+        item.allergens = "" if request.form.get("none_confirmed") else None
+    if "extra_price" in request.form:
+        item.extra_price = parse_money(request.form["extra_price"])
+    db.session.commit()
+    flash(f"Saved details for {item.name}.", "success")
+    return redirect(url_for("manager.menu") + f"#item-row-{item.id}")
+
+
 @manager_bp.route("/menu/<int:item_id>/update", methods=["POST"])
 @login_required
 @role_required("manager")
@@ -487,6 +519,8 @@ def menu_update(item_id):
     if price is not None:
         try:
             item.price = Decimal(price)
+            if item.price > 0:
+                item.price_pending = False
         except Exception:
             pass
     db.session.commit()
@@ -559,9 +593,6 @@ def drink_option_delete(option_id):
     return jsonify({"ok": True})
 
 
-# ---------------------------------------------------------------------------
-# Locations
-# ---------------------------------------------------------------------------
 
 @manager_bp.route("/locations")
 @login_required
