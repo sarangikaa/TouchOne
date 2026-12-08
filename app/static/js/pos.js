@@ -56,7 +56,7 @@ function keepFocus(root, redraw) {
 
 
 function newTicket(no) {
-  return { key: newKey(), no, opened: Date.now(), location: null, table: null, asked: false, allergens: [], member: null, lines: [] };
+  return { key: newKey(), no, opened: Date.now(), location: null, table: null, asked: false, allergens: [], member: null, discount: null, lines: [] };
 }
 function load() {
   try {
@@ -90,10 +90,16 @@ function removeTicket(t) {
 const findItem = (id) => MENU.categories.flatMap((c) => c.items).find((i) => i.id === id);
 const byId = (list, ids) => ids.map((id) => list.find((x) => x.id === id)).filter(Boolean);
 const visibleGroups = (item, sel) => item.modifiers.filter((g) => !g.only_if || (sel[g.only_if.group] || []).includes(g.only_if.option));
+const foodExtras = () => MENU.categories.find((c) => c.name === "Extras").items;
+const isFoodExtra = (i) => foodExtras().includes(i);
+const leavesOut = (i) => /^no /i.test(i.name);
+const takesExtras = (l) => l && l.kind !== "drink" && !isFoodExtra(findItem(l.id));
+// Some ingredients speak for themselves, even when nobody has recorded the allergens
+const obvious = (name) => /^no /i.test(name) ? [] : [[/egg/i, "Eggs"], [/salmon|tuna/i, "Fish"], [/prawn/i, "Crustaceans"], [/toast|sourdough/i, "Gluten"]].filter(([r]) => r.test(name)).map(([, a]) => a);
 const hasOptions = (i) => i.kind !== "item" || i.modifiers.length > 0;
 
 function newLine(item) {
-  const line = { key: newKey(), kind: item.kind, id: item.id, qty: 1, options: [], bread: null, extras: [], sel: {} };
+  const line = { key: newKey(), kind: item.kind, id: item.id, qty: 1, options: [], bread: null, extras: [], sel: {}, mods: [] };
   item.modifiers.forEach((g) => { if (g.default) line.sel[g.id] = [g.default]; });
   return line;
 }
@@ -116,14 +122,25 @@ function describe(line) {
       if (g.id === "eggs") sources.push(["Eggs"]); // an egg style means it has eggs, even if not recorded
       if (picked.length < g.min && !missing) missing = g.min > 1 ? `Choose ${g.min - picked.length} more` : `Choose ${g.name.toLowerCase()}`;
       picked.forEach((p, n) => n < g.included ? add(g.label ? `${g.label}: ${p}` : p, 0) : add("Extra: " + p, pence(item.extra_price)));
+      sources.push(picked.flatMap(obvious));
     });
   }
+  sources.push(obvious(item.name));
+  byId(foodExtras(), line.mods).forEach((m) => {
+    add(m.name, pence(m.price));
+    if (!leavesOut(m)) sources.push(m.allergens, obvious(m.name));
+  });
   return {
     item, name, opts, missing, total: unit * line.qty,
     allergens: [...new Set(sources.flatMap((s) => s || []))], unknown: sources.some((s) => !s),
   };
 }
-const total = () => T().lines.reduce((sum, l) => sum + describe(l).total, 0);
+const subtotal = () => T().lines.reduce((sum, l) => sum + describe(l).total, 0);
+function discountOff() {
+  const d = T().discount, sum = subtotal();
+  return !d ? 0 : d.type === "percent" ? Math.round(sum * d.value / 100) : Math.min(d.value, sum);
+}
+const total = () => subtotal() - discountOff();
 
 // Shellfish covers crustaceans and molluscs; wheat is a gluten cereal
 const RELATED = { Shellfish: ["Crustaceans", "Molluscs"], Crustaceans: ["Shellfish"], Molluscs: ["Shellfish"], Wheat: ["Gluten"], Gluten: ["Wheat"] };
@@ -139,10 +156,14 @@ async function loadMenu() {
   const data = await api("/menu");
   if (data.error) return data.error;
   MENU = data;
+  const extras = MENU.categories.find((c) => c.name === "Extras");
+  extras.items.forEach((i) => { i.section = leavesOut(i) ? "Leave out" : "Add"; });
+  extras.items.sort((a, b) => leavesOut(a) - leavesOut(b));
   // Drop anything a manager has since taken off the menu
   let dropped = 0;
   store.tickets.forEach((t) => {
     const before = t.lines.length;
+    t.lines.forEach((l) => { l.mods = (l.mods || []).filter((id) => extras.items.some((i) => i.id === id)); });
     t.lines = t.lines.filter((l) => {
       const i = findItem(l.id);
       return i && i.kind === l.kind && !i.price_pending && !describe(l).missing;
@@ -173,9 +194,10 @@ function paint() {
     return `<div class="line ${sel ? "sel" : ""}">` + btn("line", `<span>${l.qty}</span><span><span class="name">${esc(d.name)}</span>`
       + (d.opts.length ? `<small>${esc(d.opts.join(", "))}</small>` : "") + allergyTag(d.allergens, d.unknown)
       + `</span><span>${money(d.total)}</span>`, { v: l.key })
-      + (sel ? `<div class="tools">${btn("less", "−")}${btn("more", "+")}${hasOptions(d.item) ? btn("change", "Change") : ""}</div>` : "") + "</div>";
+      + `<button type="button" class="remove" data-act="remove" data-v="${l.key}" aria-label="Remove ${esc(d.name)}">✕</button>`
+      + (sel ? `<div class="tools">${btn("less", "−")}${btn("more", "+")}${hasOptions(d.item) || takesExtras(l) ? btn("change", "Change") : ""}</div>` : "") + "</div>";
   }).join("") || `<p class="empty">Tap an item to start the order.</p>`;
-  $("totals").innerHTML = `<div><span>${entry ? "Number typed: " + entry : count + (count === 1 ? " item" : " items")}</span><strong>${money(sum)}</strong></div>`
+  $("totals").innerHTML = `<div><span>${entry ? "Number typed: " + entry : count + (count === 1 ? " item" : " items")}</span>${t.discount && count ? `<span class="off"> ${t.discount.type === "percent" ? t.discount.value + "% off" : "Discount"} −${money(discountOff())}</span>` : ""}<strong>${money(sum)}</strong></div>`
     + btn("pay", "Pay", { cls: "pay", off: !count });
   $("mobile-pay").innerHTML = btn("show-order", `View order (${count})`) + btn("pay", "Pay " + money(sum), { cls: "pay", off: !count });
 
@@ -187,12 +209,15 @@ function paint() {
     btn("category", "Item List", { v: ALL, on: !search && category === ALL }), btn("tables", "Tables"), btn("credit-balance", "Credit Balance"),
     btn("messages", "Messages" + (unread ? `<span class="badge">${unread}</span>` : ""), { cls: "list" }),
     btn("credit-account", "Credit Account", { cls: "cust" }), btn("cancel", "Cancel Order"),
-    btn("pay", "Cash", { v: "Cash", cls: "cust wide" }), btn("pay", "Card", { v: "Card", cls: "cust wide" }),
-    btn("pay", "Member Points", { v: "Member Points", cls: "cust wide" }), btn("pay", "Credit Payment", { v: "Credit Account", cls: "cust wide" }),
+    btn("discount", "Discount %", { v: "percent" }), btn("discount", "Discount Amount", { v: "amount" }),
+    btn("pay", "Cash", { v: "Cash", cls: "cust" }), btn("pay", "Card", { v: "Card", cls: "cust" }),
+    btn("pay", "Member Points", { v: "Member Points", cls: "cust" }), btn("pay", "Credit Payment", { v: "Credit Account", cls: "cust" }),
   ].join("");
 
   const q = search.toLowerCase();
-  $("items-title").textContent = search ? "Search results" : category;
+  const target = selectedLine();
+  $("items-title").textContent = search ? "Search results" : category !== "Extras" ? category
+    : takesExtras(target) ? `Extras for ${describe(target).name}` : "Extras: tap the food in the order first";
   $("items").innerHTML = search || category === ALL
     ? MENU.categories.map((c) => ({ name: c.name, items: c.items.filter((i) => (i.name + " " + i.description).toLowerCase().includes(q)) }))
       .filter((c) => c.items.length).map((c) => `<h2>${esc(c.name)}</h2>${grid(c.items)}`).join("") || `<p class="empty">Nothing on the menu matches that.</p>`
@@ -201,6 +226,11 @@ function paint() {
 }
 
 function tile(i) {
+  if (isFoodExtra(i)) {
+    const l = selectedLine(), contains = [...(i.allergens || []), ...obvious(i.name)];
+    return btn("food-extra", `<span class="top"><span>${esc(i.name)}</span>${leavesOut(i) ? "" : `<span class="price">${money(pence(i.price))}</span>`}</span>`
+      + (leavesOut(i) ? "" : allergyTag(contains, !i.allergens)), { v: i.id, cls: "item compact", on: takesExtras(l) && l.mods.includes(i.id) });
+  }
   return btn("item", `<span class="top"><span>${esc(i.name)}</span><span class="price">${i.price_pending ? "No price yet" : money(pence(i.price))}</span></span>`
     + (i.description ? `<small>${esc(i.description)}</small>` : "") + (i.dietary ? `<small>${esc(i.dietary)}</small>` : "")
     + (i.allergens ? `<small class="allergens"><b>Allergens:</b> ${esc(i.allergens.join(", ") || "none")}</small>`
@@ -288,6 +318,13 @@ const VIEWS = {
         if (blocked) html += `<p class="note warn">To sell more than ${g.included}, a manager needs to set the extra price under Menu.</p>`;
       });
     }
+    if (takesExtras(l)) {
+      const list = (title, items) => `<div class="gh">${title}</div><div class="choices">` + items.map((m) =>
+        choice("mod", esc(m.name) + (m.price ? `<small>+${money(pence(m.price))}</small>` : ""), m.id, l.mods.includes(m.id))).join("") + "</div>";
+      html += D.showMods || l.mods.length
+        ? list("Leave out", foodExtras().filter(leavesOut)) + list("Add extra", foodExtras().filter((m) => !leavesOut(m)))
+        : btn("show-mods", "Add an extra or leave something out", { cls: "btn" });
+    }
     return {
       title: esc(d.name), body: html,
       foot: btn("qty-", "−", { cls: "btn", off: l.qty < 2 }) + `<b class="qty" aria-live="polite">${l.qty}</b>` + btn("qty+", "+", { cls: "btn", off: l.qty > 98 })
@@ -334,6 +371,17 @@ const VIEWS = {
     body: `<div class="big"><span>${esc(T().member.name)}’s member number</span><strong>${esc(T().member.member_number)}</strong></div><p>Give this number to the customer. They earn points on every order.</p>`,
     foot: btn("continue", "Continue", { cls: "btn go" }),
   }),
+
+  discount() {
+    const percent = D.type === "percent", now = T().discount;
+    return {
+      title: percent ? "Discount %" : "Discount amount",
+      body: `<p>This comes off the whole order.</p><div class="choices">` + (percent ? [5, 10, 15, 20, 25, 50] : [50, 100, 200, 300, 500, 1000]).map((n) =>
+        choice("set-discount", percent ? n + "%" : money(n), n, now?.type === D.type && now.value === n)).join("") + "</div>"
+        + `<p class="note">Any other number: type it on the number pad first, then press ${percent ? "%. For example 1 2 % takes off 12%" : "Discount Amount. For example 2 5 0 takes off £2.50"}.</p>`,
+      foot: now ? btn("no-discount", "Remove discount", { cls: "btn" }) : "",
+    };
+  },
 
   pay() {
     const opt = (m, label) => btn("pay", label, { v: m, cls: "btn" });
@@ -466,10 +514,11 @@ async function placeOrder() {
   const body = {
     location_id: t.location, table_number: t.table, allergy_status: t.allergens.length > 0, allergens: t.allergens,
     member_id: member?.id ?? null, payment_method: method, payment_confirmed: true, expected_total: (total() / 100).toFixed(2),
+    discount: t.discount && { type: t.discount.type, value: t.discount.type === "percent" ? t.discount.value : (t.discount.value / 100).toFixed(2) },
     amount_received: method === "Cash" ? (Number(cash || 0) / 100).toFixed(2) : undefined,
     items: t.lines.map((l) => ({
       type: l.kind, quantity: l.qty, menu_item_id: l.id, option_ids: l.options,
-      filling_id: l.id, bread_id: l.bread, extra_ids: l.extras, selections: l.sel,
+      filling_id: l.id, bread_id: l.bread, extra_ids: l.extras, selections: l.sel, mod_ids: l.mods,
     })),
   };
   placing = true; D.error = ""; draw();
@@ -498,6 +547,13 @@ const selectedLine = () => T().lines.find((l) => l.key === selected);
 const showSelected = () => document.querySelector(".line.sel")?.scrollIntoView({ block: "nearest" });
 function toggle(list, v) { const n = list.indexOf(v); if (n < 0) list.push(v); else list.splice(n, 1); }
 function setLocation(v) { const t = T(), id = Number(v); if (t.location !== id) t.table = null; t.location = id; render(); }
+function toggleMod(line, id) {
+  const base = (i) => i.name.toLowerCase().replace(/^(extra|no) /, "").replace("½ ", "");
+  const item = foodExtras().find((i) => i.id === id);
+  toggle(line.mods, id);
+  // "Extra tomato" and "No tomato" can't both be on
+  line.mods = line.mods.filter((m) => m === id || base(foodExtras().find((i) => i.id === m)) !== base(item));
+}
 function setMember(m) { T().member = m; render(); proceed(); }
 async function openWith(view, path) { open(view); const d = await ask(path); if (d) { Object.assign(D, d); draw(); } }
 async function showMessages(body) {
@@ -514,7 +570,22 @@ async function showMessages(body) {
 const ACTIONS = {
   close,
   continue: proceed,
-  key(v) { entry = typeKey(entry, v); render(); },
+  key(v) {
+    if (v === "%") return ACTIONS.discount("percent");
+    entry = typeKey(entry, v);
+    render();
+  },
+  discount(type) {
+    if (!T().lines.length) return toast("Add an item first");
+    if (!entry) return open("discount", { type });
+    const value = Number(entry);
+    entry = "";
+    if (type === "percent" && value > 100) toast("A discount can be up to 100%");
+    else T().discount = { type, value };
+    render();
+  },
+  "set-discount"(v) { T().discount = { type: D.type, value: Number(v) }; close(); },
+  "no-discount"() { T().discount = null; close(); },
   tab(v) { switchTo(v); render(); },
   hold() {
     const blank = store.tickets.find((t) => !t.lines.length && !t.member && !t.table);
@@ -537,12 +608,26 @@ const ACTIONS = {
     if (!qty) return;
     const line = { ...newLine(item), qty };
     if (hasOptions(item) || (T().allergens.length && (!item.allergens || clashes(item.allergens).length))) return open("item", { line });
-    const same = T().lines.find((l) => l.id === item.id && l.qty + qty <= 99);
+    const same = T().lines.find((l) => l.id === item.id && !l.mods.length && l.qty + qty <= 99);
     if (same) same.qty += qty; else T().lines.push(line);
     selected = (same || line).key;
     render();
     showSelected();
   },
+  // Extras button: goes on the highlighted food, or is sold on its own if nothing is highlighted
+  "food-extra"(v) {
+    const item = findItem(Number(v)), l = selectedLine();
+    if (!takesExtras(l)) return leavesOut(item) ? toast("Tap the food in the order first") : ACTIONS.item(v);
+    const changed = structuredClone(l);
+    toggleMod(changed, item.id);
+    const contains = [...(item.allergens || []), ...obvious(item.name)];
+    if (changed.mods.includes(item.id) && !leavesOut(item) && clashes(contains).length) return open("item", { line: changed, editing: true });
+    l.mods = changed.mods;
+    render();
+    showSelected();
+  },
+  mod(v) { D.showMods = true; toggleMod(D.line, Number(v)); draw(); },
+  "show-mods"() { D.showMods = true; draw(); dlg.querySelector(".db").scrollTop += 220; },
   opt(v) { toggle(D.line.options, Number(v)); draw(); },
   bread(v) { D.line.bread = Number(v); draw(); },
   extra(v) { toggle(D.line.extras, Number(v)); draw(); },
@@ -565,6 +650,7 @@ const ACTIONS = {
   less() { const l = selectedLine(); if (l.qty < 2) return ACTIONS.void(); l.qty--; render(); },
   more() { const l = selectedLine(); if (l.qty < 99) l.qty++; render(); },
   change() { open("item", { line: structuredClone(selectedLine()), editing: true }); },
+  remove(v) { selected = v; ACTIONS.void(); },
   void() {
     const l = selectedLine();
     if (!l) return toast("Tap the item in the order first");
