@@ -1,26 +1,18 @@
-"""
-Basic integration tests for the coffee shop app.
-Run with: pytest tests/
-"""
 import json
 import pytest
 
-from app import create_app, db
+from app import create_app
+from config import Config
 
 
 @pytest.fixture
 def client(tmp_path):
-    app = create_app()
-    app.config.update(
-        TESTING=True,
-        SQLALCHEMY_DATABASE_URI=f"sqlite:///{tmp_path}/test.db",
-        WTF_CSRF_ENABLED=False,
-    )
-    with app.app_context():
-        db.drop_all()
-        db.create_all()
-        from app.seed import seed_if_empty
-        seed_if_empty()
+    # A throwaway database, so running the tests never touches real orders
+    class TestConfig(Config):
+        TESTING = True
+        SQLALCHEMY_DATABASE_URI = f"sqlite:///{tmp_path}/test.db"
+
+    app = create_app(TestConfig)
     with app.test_client() as client:
         yield client
 
@@ -64,7 +56,7 @@ def test_create_drink_order_with_options(client):
     login(client, "staff", "staff1", "staffpass123")
     menu = client.get("/staff/api/menu").get_json()
     americano = next(d for d in menu["hot_drinks"] if d["name"] == "Americano")
-    own_cup = next(o for o in menu["drink_options"] if o["name"] == "Own Cup")
+    oat_milk = next(o for o in menu["drink_options"] if o["name"] == "Oat Milk")
 
     payload = {
         "location_id": menu["locations"][0]["id"],
@@ -73,12 +65,12 @@ def test_create_drink_order_with_options(client):
         "allergens": [],
         "payment_method": "Card",
         "payment_confirmed": True,
-        "items": [{"type": "drink", "menu_item_id": americano["id"], "option_ids": [own_cup["id"]], "quantity": 1}],
+        "items": [{"type": "drink", "menu_item_id": americano["id"], "option_ids": [oat_milk["id"]], "quantity": 1}],
     }
     r = client.post("/staff/api/orders", data=json.dumps(payload), content_type="application/json")
     data = r.get_json()
     assert r.status_code == 200
-    assert data["total"] == americano["price"] + own_cup["price"]  # 2.60 - 0.25 = 2.35
+    assert data["total"] == americano["price"] + oat_milk["price"]
 
 
 def test_table_number_validation(client):
@@ -332,3 +324,138 @@ def test_manager_creates_member_without_login(client):
     }, follow_redirects=True)
     assert b"Aram Sargsyan" in r.data
     assert b"#1002" in r.data
+
+
+# -------------------
+# Till
+# -------------------
+
+def _item(menu, category, name):
+    cat = next(c for c in menu["categories"] if c["name"] == category)
+    return next(i for i in cat["items"] if i["name"] == name)
+
+
+def _order(client, menu, items, **extra):
+    payload = {"location_id": menu["locations"][0]["id"], "table_number": 5,
+               "payment_method": "Card", "payment_confirmed": True, "items": items}
+    payload.update(extra)
+    return client.post("/staff/api/orders", json=payload)
+
+
+def _breakfast(client, menu, name, **selections):
+    item = _item(menu, "New Breakfast", name)
+    return _order(client, menu, [{"type": "item", "menu_item_id": item["id"], "selections": selections}])
+
+
+def test_till_buttons_and_separate_breakfasts(client):
+    login(client, "staff", "staff1", "staffpass123")
+    menu = client.get("/staff/api/menu").get_json()
+    assert [c["name"] for c in menu["categories"]] == [
+        "Hot Drinks", "Cold Drinks", "Pastries", "Old Breakfast", "New Breakfast", "Dessert", "Café Mains", "Grills",
+        "Pre-Event Food", "Kids Food", "Salads", "Other", "Grab & Go", "Deli", "Pizza", "Fruit", "Extras"]
+    items = {c["name"]: c["items"] for c in menu["categories"]}
+    assert len(items["New Breakfast"]) == 13
+    assert items["Old Breakfast"] == []
+    assert len(items["Hot Drinks"]) == 16 and len(items["Cold Drinks"]) == 3 and len(items["Deli"]) == 10
+
+
+def test_allergen_list_is_complete(client):
+    login(client, "staff", "staff1", "staffpass123")
+    allergens = client.get("/staff/api/menu").get_json()["allergens"]
+    assert set(allergens) >= {"Molluscs", "Eggs", "Lupin", "Soya", "Peanuts", "Gluten", "Mustard", "Nuts", "Fish",
+                              "Milk", "Crustaceans", "Sesame", "Sulphites", "Celery", "Shellfish", "Wheat"}
+
+
+def test_egg_style_is_required_and_saved(client):
+    login(client, "staff", "staff1", "staffpass123")
+    menu = client.get("/staff/api/menu").get_json()
+    assert _breakfast(client, menu, "Full Club Breakfast").status_code == 400
+    assert _breakfast(client, menu, "Full Club Breakfast", eggs=["Boiled"]).status_code == 400
+    r = _breakfast(client, menu, "Full Club Breakfast", eggs=["Scrambled"])
+    assert r.get_json()["total"] == 10.95
+    assert b"Eggs: Scrambled" in client.get(f"/staff/orders/{r.get_json()['order_id']}/receipt").data
+    # This dish only comes with poached or scrambled
+    assert _breakfast(client, menu, "Toasted Sourdough", eggs=["Fried"], topping=["Shaved ham"]).status_code == 400
+
+
+def test_create_your_own_and_paid_extras(client):
+    login(client, "manager", "Manager#1", "password123")
+    menu = client.get("/staff/api/menu").get_json()
+    name = "Create Your Own Breakfast"
+    assert _breakfast(client, menu, name, items=["Bacon", "Sausage"]).status_code == 400
+    assert _breakfast(client, menu, name, items=["Bacon", "Sausage", "Eggs"]).status_code == 400  # no egg style
+    assert _breakfast(client, menu, name, items=["Bacon", "Sausage", "Eggs"], eggs=["Fried"]).get_json()["total"] == 5.0
+    four = ["Bacon", "Sausage", "Mushrooms", "Hash brown"]
+    assert _breakfast(client, menu, name, items=four).status_code == 400  # extra price not set
+    item = _item(menu, "New Breakfast", name)
+    client.post(f"/manager/menu/{item['id']}/details", data={"extra_price": "1.25", "description": "x"})
+    assert _breakfast(client, menu, name, items=four).get_json()["total"] == 6.25
+
+
+def test_omelette_needs_a_price_first(client):
+    login(client, "manager", "Manager#1", "password123")
+    menu = client.get("/staff/api/menu").get_json()
+    name = "Three-Egg Free-Range Omelette"
+    assert _breakfast(client, menu, name).status_code == 400
+    client.post(f"/manager/menu/{_item(menu, 'New Breakfast', name)['id']}/update", data={"name": name, "price": "7.50"})
+    assert _breakfast(client, menu, name, fillings=["Onion"]).get_json()["total"] == 7.5
+
+
+def test_changed_price_stops_the_sale(client):
+    login(client, "staff", "staff1", "staffpass123")
+    menu = client.get("/staff/api/menu").get_json()
+    drink = menu["hot_drinks"][0]
+    r = _order(client, menu, [{"type": "drink", "menu_item_id": drink["id"]}], expected_total="0.01")
+    assert r.status_code == 409
+
+
+def test_credit_account(client):
+    login(client, "staff", "staff1", "staffpass123")
+    menu = client.get("/staff/api/menu").get_json()
+    member = client.get("/staff/api/members/search?q=1001").get_json()["results"][0]["id"]
+    line = [{"type": "item", "menu_item_id": _item(menu, "New Breakfast", "Croissant")["id"], "quantity": 5}]  # 9.00
+
+    def buy():
+        return _order(client, menu, line, payment_method="Credit Account", member_id=member)
+
+    def owed():
+        return client.get(f"/staff/api/credit/{member}").get_json()["member"]["credit_balance"]
+
+    assert buy().status_code == 400  # no account yet
+    assert client.post(f"/staff/api/credit/{member}/settings", json={"enabled": True, "limit": "20"}).status_code == 403
+    client.get("/logout")
+    login(client, "manager", "Manager#1", "password123")
+    assert client.post(f"/staff/api/credit/{member}/settings", json={"enabled": True, "limit": "20"}).status_code == 200
+
+    assert buy().status_code == 200
+    second = buy().get_json()
+    assert owed() == 18.0
+    assert buy().status_code == 400  # over the limit
+    client.post(f"/staff/orders/{second['order_id']}/status", data={"status": "Cancelled"})
+    assert owed() == 9.0
+    pay = f"/staff/api/credit/{member}/payment"
+    assert client.post(pay, json={"amount": "50", "method": "Cash"}).status_code == 400
+    assert client.post(pay, json={"amount": "4", "method": "Cash"}).status_code == 200
+    assert client.get("/staff/api/credit").get_json()["total_owed"] == 5.0
+
+
+def test_messages(client):
+    login(client, "staff", "staff1", "staffpass123")
+    client.post("/staff/api/messages", json={"body": "Out of oat milk"})
+    assert client.get("/staff/api/messages/unread").get_json()["unread"] == 0
+    client.get("/logout")
+    login(client, "manager", "Manager#1", "password123")
+    assert client.get("/staff/api/messages/unread").get_json()["unread"] == 1
+    assert client.get("/staff/api/messages").get_json()["messages"][0]["body"] == "Out of oat milk"
+    assert client.get("/staff/api/messages/unread").get_json()["unread"] == 0
+
+
+def test_add_a_whole_list_to_old_breakfast(client):
+    login(client, "manager", "Manager#1", "password123")
+    client.post("/manager/menu/add-many", data={"category": "Old Breakfast", "lines": "Test item A 4.50\nTest item B, £3"})
+    menu = client.get("/staff/api/menu").get_json()
+    assert _item(menu, "Old Breakfast", "Test item A")["price"] == 4.5
+    assert _item(menu, "Old Breakfast", "Test item B")["price"] == 3.0
+    client.post("/manager/menu/add-many", data={"category": "Old Breakfast", "lines": "Good 1.00\nNo price here"})
+    old = next(c for c in client.get("/staff/api/menu").get_json()["categories"] if c["name"] == "Old Breakfast")
+    assert len(old["items"]) == 2
