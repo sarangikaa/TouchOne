@@ -6,7 +6,7 @@
   <title>Till — TouchOne</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}?v=2">
 </head>
 <body>
 <header class="bar">
@@ -27,7 +27,7 @@
     <div id="lines" class="lines"></div>
     <div id="totals" class="totals"></div>
     <div class="keypad" aria-label="Number pad">
-      {% for k in ['7','8','9','4','5','6','1','2','3','0','00','C'] %}<button data-act="key" data-v="{{ k }}"{% if k == 'C' %} class="clear" aria-label="Clear number"{% endif %}>{{ k }}</button>{% endfor %}
+      {% for k in ['7','8','9','4','5','6','1','2','3','0','00','C','%'] %}<button data-act="key" data-v="{{ k }}"{% if k == 'C' %} class="clear" aria-label="Clear number"{% elif k == '%' %} class="clear" aria-label="Percent discount"{% endif %}>{{ k }}</button>{% endfor %}
     </div>
   </section>
 
@@ -58,6 +58,6 @@
     'flashes': get_flashed_messages(),
   }|tojson }};
 </script>
-<script src="{{ url_for('static', filename='js/pos.js') }}"></script>
+<script src="{{ url_for('static', filename='js/pos.js') }}?v=2"></script>
 </body>
 </html>
