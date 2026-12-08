@@ -208,7 +208,9 @@ class Order(db.Model):
     payment_status = db.Column(db.String(20), default="Pending", nullable=False)
     order_status = db.Column(db.String(20), default="Pending", nullable=False)
 
-    total = db.Column(db.Numeric(8, 2), nullable=False, default=0)
+    total = db.Column(db.Numeric(8, 2), nullable=False, default=0)  # after any discount
+    discount = db.Column(db.Numeric(8, 2), nullable=False, default=0, server_default="0")
+    discount_label = db.Column(db.String(30), nullable=True)  # e.g. "Discount 10%"
     amount_received = db.Column(db.Numeric(8, 2), nullable=True)
     change_due = db.Column(db.Numeric(8, 2), nullable=True)
 
