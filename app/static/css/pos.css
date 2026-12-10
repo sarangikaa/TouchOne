@@ -200,3 +200,17 @@ dialog .keypad { border-radius: var(--r); background: none; padding: 0; gap: 4px
 .actions .cancel[data-sure] { background: var(--red); color: #fff; }
 .item.compact { min-height: 46px; padding: 5px 9px; font-size: 14px; }
 .grid:not(.detailed) .item.compact .top { flex-direction: row; justify-content: space-between; align-items: center; }
+.card li { grid-template-columns: 26px 1fr auto; align-items: start; }
+.card li .return { min-height: 36px; padding: 0 12px; background: #fff; border: 2px solid var(--line); font-weight: 600; font-size: 14px; }
+.card small.returned { color: var(--bad-ink); font-weight: 600; }
+#return-dlg { width: min(420px, calc(100vw - 20px)); }
+#return-dlg[open] { display: block; }
+.return-box { display: grid; gap: 12px; padding: 18px; }
+.return-box h2 { font-size: 20px; }
+.qty-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.qty-row:empty { display: none; }
+.qty-row button { min-width: 48px; min-height: 48px; background: #fff; border: 2px solid var(--line); font-weight: 600; }
+.qty-row button[aria-pressed=true] { background: var(--blue); border-color: var(--blue); color: #fff; }
+.note.done { background: #d9efe1; color: #175232; font-weight: 600; }
+.row-btns { display: flex; gap: 8px; }
+.row-btns .btn { flex: 1; }
