@@ -146,6 +146,8 @@ def export_csv():
     writer.writerow(["Total Revenue", f"{summary['total_sales']:.2f}"])
     writer.writerow(["Total Orders", summary["order_count"]])
     writer.writerow(["Average Order Value", f"{summary['avg_order']:.2f}"])
+    writer.writerow(["Returns", f"{summary['refunds_total']:.2f}"])
+    writer.writerow(["Sales after returns", f"{summary['net_sales']:.2f}"])
     writer.writerow([])
     writer.writerow(["Order #", "Staff", "Member", "Date/Time", "Location", "Table", "Payment", "Status", "Total"])
     for o in summary["orders"]:
@@ -192,6 +194,8 @@ def export_xlsx():
     ws.append(["Total Revenue", float(summary["total_sales"])])
     ws.append(["Total Orders", summary["order_count"]])
     ws.append(["Average Order Value", float(summary["avg_order"])])
+    ws.append(["Returns", float(summary["refunds_total"])])
+    ws.append(["Sales after returns", float(summary["net_sales"])])
     ws.append([])
     ws.append(["Order #", "Staff", "Member", "Date/Time", "Location", "Table", "Payment", "Status", "Total"])
     for o in summary["orders"]:
@@ -627,3 +631,4 @@ def location_toggle(location_id):
     location.active = not location.active
     db.session.commit()
     return jsonify({"ok": True, "active": location.active})
+
