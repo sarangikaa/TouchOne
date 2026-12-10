@@ -225,6 +225,30 @@ class Order(db.Model):
     def allergen_list(self):
         return [a for a in self.allergens_text.split(",") if a] if self.allergens_text else []
 
+    @property
+    def refunded_total(self):
+        return sum((r.amount for r in self.refunds), Decimal("0.00"))
+
+    def returned_quantity(self, item):
+        return sum(r.quantity for r in self.refunds if r.order_item_id == item.id)
+
+
+class Refund(db.Model):
+    __tablename__ = "refunds"
+
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(db.Integer, db.ForeignKey("orders.id"), nullable=False, index=True)
+    order_item_id = db.Column(db.Integer, db.ForeignKey("order_items.id"), nullable=False)
+    quantity = db.Column(db.Integer, nullable=False)
+    amount = db.Column(db.Numeric(8, 2), nullable=False)
+    method = db.Column(db.String(30), nullable=False)
+    staff_id = db.Column(db.Integer, db.ForeignKey("users.id"), nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+    order = db.relationship("Order", backref=db.backref("refunds", lazy=True, order_by="Refund.id"))
+    item = db.relationship("OrderItem")
+    staff = db.relationship("User")
+
 
 class OrderItem(db.Model):
     __tablename__ = "order_items"
