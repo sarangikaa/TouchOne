@@ -6,7 +6,7 @@
   <title>My Orders — TouchOne</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Work+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}?v=2">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/pos.css') }}?v=3">
 </head>
 <body class="orders-page">
 <header class="bar">
@@ -25,7 +25,7 @@
 
 <main class="cards">
   {% for order in orders %}
-  <article class="card" data-url="{{ url_for('staff.update_status', order_id=order.id) }}">
+  <article class="card" data-url="{{ url_for('staff.update_status', order_id=order.id) }}" data-return="{{ url_for('staff.return_item', order_id=order.id) }}" data-method="{{ order.payment_method or 'Cash' }}">
     <header>
       <h2>{{ order.location.name }}, table {{ order.table_number }}</h2>
       <span class="status {{ order.order_status|lower }}">{{ order.order_status }}</span>
@@ -34,16 +34,19 @@
     {% if order.allergen_list() %}<p class="note bad">Allergies: {{ order.allergen_list()|join(', ') }}</p>{% endif %}
     <ul>
       {% for item in order.items %}
-      <li><b>{{ item.quantity }}</b><span>{{ item.item_name }}{% if item.options_list() %}<small>{{ item.options_list()|map(attribute='name')|join(', ') }}</small>{% endif %}</span></li>
+      {% set returned = order.returned_quantity(item) %}
+      <li><b>{{ item.quantity }}</b><span>{{ item.item_name }}{% if item.options_list() %}<small>{{ item.options_list()|map(attribute='name')|join(', ') }}</small>{% endif %}{% if returned %}<small class="returned">{{ returned }} returned</small>{% endif %}</span>
+        {% if order.order_status != 'Cancelled' and returned < item.quantity %}<button type="button" class="return" data-item="{{ item.id }}" data-name="{{ item.item_name }}" data-left="{{ item.quantity - returned }}">Return</button>{% endif %}</li>
       {% endfor %}
     </ul>
-    <p class="sum"><span>{{ order.payment_method or '' }}{% if order.discount %}, {{ order.discount_label|lower }}{% endif %}</span><strong>£{{ '%.2f'|format(order.total) }}</strong></p>
+    <p class="sum"><span>{{ order.payment_method or '' }}{% if order.discount %}, {{ order.discount_label|lower }}{% endif %}</span><strong>£{{ '%.2f'|format(order.total - order.refunded_total) }}</strong></p>
+    {% if order.refunds %}<p class="sum"><span>Returned</span><span>-£{{ '%.2f'|format(order.refunded_total) }} of £{{ '%.2f'|format(order.total) }}</span></p>{% endif %}
     <div class="actions">
       {% for status in ['Preparing', 'Confirmed', 'Delivered'] %}
       <button type="button" data-status="{{ status }}" aria-pressed="{{ 'true' if order.order_status == status else 'false' }}"{{ ' disabled' if order.order_status == status }}>{{ status }}</button>
       {% endfor %}
       <a class="btn receipt" target="_blank" href="{{ url_for('staff.order_receipt', order_id=order.id) }}">Print receipt</a>
-      {% if order.order_status != 'Cancelled' %}<button type="button" class="cancel" data-status="Cancelled">Cancel</button>{% endif %}
+      {% if order.order_status != 'Cancelled' and not order.refunds %}<button type="button" class="cancel" data-status="Cancelled">Cancel</button>{% endif %}
     </div>
     <p class="err" role="alert"></p>
   </article>
@@ -52,7 +55,65 @@
   {% endfor %}
 </main>
 
+<dialog id="return-dlg">
+  <form method="dialog" class="return-box">
+    <h2 id="return-title"></h2>
+    <div id="return-qty" class="qty-row"></div>
+    <p id="return-how" class="note"></p>
+    <p class="err" role="alert" id="return-err"></p>
+    <div class="row-btns"><button value="close" type="submit" class="btn">Keep it</button><button type="button" class="btn stop" id="return-go">Return</button></div>
+  </form>
+</dialog>
+
 <script>
+  const dlg = document.getElementById("return-dlg");
+  const HOW = { Cash: "The money goes back in cash.", Card: "You then refund it on the card machine.",
+    "Credit Account": "It comes off the customer's credit account.", "Member Points": "The points go back to the customer." };
+  let pending = null;
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest(".return");
+    if (!b) return;
+    const card = b.closest(".card"), left = Number(b.dataset.left);
+    pending = { url: card.dataset.return, item: b.dataset.item, qty: 1, left };
+    document.getElementById("return-title").textContent = "Return " + b.dataset.name + "?";
+    const q = document.getElementById("return-qty");
+    q.innerHTML = left > 1 ? Array.from({ length: left }, (_, n) => `<button type="button" data-qty="${n + 1}" aria-pressed="${n === 0}">${n + 1}</button>`).join("") : "";
+    document.getElementById("return-how").textContent = HOW[card.dataset.method] || HOW.Cash;
+    document.getElementById("return-err").textContent = "";
+    document.getElementById("return-go").textContent = "Return";
+    document.getElementById("return-go").disabled = false;
+    dlg.showModal();
+  });
+  document.getElementById("return-qty").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-qty]");
+    if (!b) return;
+    pending.qty = Number(b.dataset.qty);
+    document.querySelectorAll("#return-qty button").forEach((x) => x.setAttribute("aria-pressed", x === b));
+  });
+  document.getElementById("return-go").addEventListener("click", async (e) => {
+    const go = e.target;
+    if (go.dataset.done) return location.reload();
+    go.disabled = true;
+    let error = "That didn't save. Check the connection and try again.";
+    try {
+      const r = await fetch(pending.url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ item_id: Number(pending.item), quantity: pending.qty }) });
+      const data = await r.json();
+      if (data.ok) {
+        document.getElementById("return-how").textContent = data.message;
+        document.getElementById("return-how").className = "note done";
+        document.getElementById("return-qty").innerHTML = "";
+        go.textContent = "Done"; go.dataset.done = "1"; go.disabled = false;
+        go.previousElementSibling.hidden = true;
+        return;
+      }
+      error = data.error || error;
+    } catch {}
+    document.getElementById("return-err").textContent = error;
+    go.disabled = false;
+  });
+  dlg.addEventListener("close", () => { if (document.getElementById("return-go").dataset.done) location.reload(); });
+
+
   document.querySelectorAll("time").forEach((t) => {
     t.textContent = new Date(t.dateTime).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   });
