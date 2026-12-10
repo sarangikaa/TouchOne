@@ -74,6 +74,14 @@
     {% if order.discount %}<div class="meta"><div class="row"><span>{{ order.discount_label }}</span><span>-£{{ '%.2f'|format(order.discount) }}</span></div></div>{% endif %}
     <div class="row"><span>TOTAL</span><span>£{{ '%.2f'|format(order.total) }}</span></div>
   </div>
+  {% if order.refunds %}
+  <div class="meta">
+    {% for r in order.refunds %}
+    <div class="row"><span>Returned {{ r.quantity }} x {{ r.item.item_name }}</span><span>-£{{ '%.2f'|format(r.amount) }}</span></div>
+    {% endfor %}
+    <div class="row"><span>Total after returns</span><span>£{{ '%.2f'|format(order.total - order.refunded_total) }}</span></div>
+  </div>
+  {% endif %}
   <hr>
 
   <div class="meta">
