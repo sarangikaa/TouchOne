@@ -69,6 +69,10 @@ def sales_summary(start, end, exclude_cancelled=True):
         q = q.filter(Order.order_status != "Cancelled")
     orders = q.all()
 
+    from app.models import Refund
+    refunds = (Refund.query.join(Order).filter(Refund.created_at >= start, Refund.created_at <= end,
+                                               Order.order_status != "Cancelled").all())
+    refunds_total = sum((r.amount for r in refunds), Decimal("0.00"))
     total_sales = sum((o.total for o in orders), Decimal("0.00"))
     order_count = len(orders)
     avg_order = (total_sales / order_count) if order_count else Decimal("0.00")
@@ -104,6 +108,8 @@ def sales_summary(start, end, exclude_cancelled=True):
     return {
         "orders": orders,
         "total_sales": total_sales,
+        "refunds_total": refunds_total,
+        "net_sales": total_sales - refunds_total,
         "order_count": order_count,
         "avg_order": avg_order,
         "items_sold": items_sold,
