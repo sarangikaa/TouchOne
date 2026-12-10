@@ -53,6 +53,8 @@
   <div class="stat-card"><div class="label">Total Revenue</div><div class="value">£{{ '%.2f'|format(summary.total_sales) }}</div></div>
   <div class="stat-card"><div class="label">Total Orders</div><div class="value">{{ summary.order_count }}</div></div>
   <div class="stat-card"><div class="label">Average Order Value</div><div class="value">£{{ '%.2f'|format(summary.avg_order) }}</div></div>
+  {% if summary.refunds_total %}<div class="stat-card"><div class="label">Returns</div><div class="value">-£{{ '%.2f'|format(summary.refunds_total) }}</div></div>
+  <div class="stat-card"><div class="label">Sales After Returns</div><div class="value">£{{ '%.2f'|format(summary.net_sales) }}</div></div>{% endif %}
 </div>
 
 <div class="section-title"><h2>Products Sold</h2></div>
