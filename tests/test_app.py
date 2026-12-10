@@ -513,3 +513,56 @@ def test_new_menu_items_wait_for_a_price(client):
     cats = {c["name"]: c["items"] for c in client.get("/staff/api/menu").get_json()["categories"]}
     assert len(cats["Café Mains"]) == 21
     assert any(o["name"] == "Own Cup" for o in client.get("/staff/api/menu").get_json()["drink_options"])
+
+
+def test_return_items_after_payment(client):
+    login(client, "staff", "staff1", "staffpass123")
+    menu = client.get("/staff/api/menu").get_json()
+    croissant = _item(menu, "New Breakfast", "Croissant")
+    vegan = _item(menu, "New Breakfast", "Full Vegan Breakfast")
+    r = _order(client, menu, [{"type": "item", "menu_item_id": croissant["id"], "quantity": 2},
+                              {"type": "item", "menu_item_id": vegan["id"]}],
+               discount={"type": "percent", "value": 10}).get_json()
+    assert r["total"] == 12.24
+    with client.application.app_context():
+        from app.models import Order
+        order = Order.query.get(r["order_id"])
+        croissant_line = next(i.id for i in order.items if i.item_name == "Croissant")
+    url = f"/staff/orders/{r['order_id']}/return"
+    assert client.post(url, json={"item_id": croissant_line, "quantity": 3}).status_code == 400
+    done = client.post(url, json={"item_id": croissant_line, "quantity": 1}).get_json()
+    assert done["amount"] == 1.62 and "card machine" in done["message"]
+    status = client.post(f"/staff/orders/{r['order_id']}/status", data={"status": "Cancelled"})
+    assert status.status_code == 400
+    page = client.get("/staff/dashboard").data
+    assert b"1 returned" in page and b"\xc2\xa310.62" in page
+    receipt = client.get(f"/staff/orders/{r['order_id']}/receipt").data
+    assert b"Returned 1 x Croissant" in receipt and b"Total after returns" in receipt
+    client.get("/logout")
+    login(client, "manager", "Manager#1", "password123")
+    report = client.get("/manager/reports/export.csv?start=2000-01-01&end=2100-01-01").data
+    assert b"Returns,1.62" in report
+
+
+def test_return_on_credit_account_and_points(client):
+    login(client, "manager", "Manager#1", "password123")
+    menu = client.get("/staff/api/menu").get_json()
+    member = client.get("/staff/api/members/search?q=1001").get_json()["results"][0]["id"]
+    client.post(f"/staff/api/credit/{member}/settings", json={"enabled": True, "limit": "50"})
+    line = [{"type": "item", "menu_item_id": _item(menu, "New Breakfast", "Croissant")["id"], "quantity": 2}]
+    r = _order(client, menu, line, payment_method="Credit Account", member_id=member).get_json()
+    with client.application.app_context():
+        from app.models import Order
+        item_id = Order.query.get(r["order_id"]).items[0].id
+    done = client.post(f"/staff/orders/{r['order_id']}/return", json={"item_id": item_id, "quantity": 2}).get_json()
+    assert "credit account" in done["message"]
+    assert client.get(f"/staff/api/credit/{member}").get_json()["member"]["credit_balance"] == 0.0
+    assert client.post(f"/staff/orders/{r['order_id']}/return", json={"item_id": item_id}).status_code == 400
+
+    before = client.get(f"/staff/api/members/{member}").get_json()["member"]["points"]
+    r = _order(client, menu, [line[0] | {"quantity": 1}], payment_method="Member Points", member_id=member).get_json()
+    with client.application.app_context():
+        from app.models import Order
+        item_id = Order.query.get(r["order_id"]).items[0].id
+    client.post(f"/staff/orders/{r['order_id']}/return", json={"item_id": item_id})
+    assert client.get(f"/staff/api/members/{member}").get_json()["member"]["points"] == before
