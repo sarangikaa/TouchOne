@@ -33,6 +33,8 @@
       <div class="receipt-line" style="border-top:2px solid var(--border); font-weight:700; margin-top:8px; padding-top:12px;">
         <span>Total</span><span class="mono">£{{ '%.2f'|format(order.total) }}</span>
       </div>
+      {% for r in order.refunds %}<div class="receipt-line"><span class="k">Returned {{ r.quantity }} x {{ r.item.item_name }} ({{ r.method|lower }}, {{ r.staff.name }}, {{ r.created_at.strftime('%d %b %H:%M') }})</span><span class="mono">-£{{ '%.2f'|format(r.amount) }}</span></div>{% endfor %}
+      {% if order.refunds %}<div class="receipt-line" style="font-weight:700;"><span class="k">Total after returns</span><span class="mono">£{{ '%.2f'|format(order.total - order.refunded_total) }}</span></div>{% endif %}
     </div>
   </div>
 
