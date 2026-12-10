@@ -56,6 +56,8 @@ def create_app(config_object="config.Config"):
         add_new_breakfast()
         from app.food_extras import add_food_extras
         add_food_extras()
+        from app.menu_additions import add_menu_additions
+        add_menu_additions()
 
     return app
 
