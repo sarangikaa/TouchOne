@@ -356,7 +356,7 @@ def test_till_buttons_and_separate_breakfasts(client):
     items = {c["name"]: c["items"] for c in menu["categories"]}
     assert len(items["New Breakfast"]) == 13
     assert items["Old Breakfast"] == []
-    assert len(items["Hot Drinks"]) == 16 and len(items["Cold Drinks"]) == 3 and len(items["Deli"]) == 10
+    assert len(items["Hot Drinks"]) == 20 and len(items["Cold Drinks"]) == 23 and len(items["Deli"]) == 10
 
 
 def test_allergen_list_is_complete(client):
@@ -495,3 +495,21 @@ def test_add_a_whole_list_to_old_breakfast(client):
     client.post("/manager/menu/add-many", data={"category": "Old Breakfast", "lines": "Good 1.00\nNo price here"})
     old = next(c for c in client.get("/staff/api/menu").get_json()["categories"] if c["name"] == "Old Breakfast")
     assert len(old["items"]) == 2
+
+
+def test_new_menu_items_wait_for_a_price(client):
+    login(client, "manager", "Manager#1", "password123")
+    menu = client.get("/staff/api/menu").get_json()
+    cats = {c["name"]: c["items"] for c in menu["categories"]}
+    assert len(cats["Café Mains"]) == 21 and len(cats["Cold Drinks"]) == 23 and len(cats["Hot Drinks"]) == 20
+    pad_thai = _item(menu, "Café Mains", "Pad Thai")
+    assert pad_thai["price_pending"]
+    assert _order(client, menu, [{"type": "item", "menu_item_id": pad_thai["id"]}]).status_code == 400
+    client.post(f"/manager/menu/{pad_thai['id']}/update", data={"name": "Pad Thai", "price": "11.50"})
+    assert _order(client, menu, [{"type": "item", "menu_item_id": pad_thai["id"]}]).get_json()["total"] == 11.5
+    with client.application.app_context():  # a restart adds nothing twice
+        from app.menu_additions import add_menu_additions
+        add_menu_additions()
+    cats = {c["name"]: c["items"] for c in client.get("/staff/api/menu").get_json()["categories"]}
+    assert len(cats["Café Mains"]) == 21
+    assert any(o["name"] == "Own Cup" for o in client.get("/staff/api/menu").get_json()["drink_options"])
