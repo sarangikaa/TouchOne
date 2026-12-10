@@ -6,7 +6,7 @@ from flask_login import login_required, current_user
 
 from app import db
 from app.models import (
-    Location, MenuItem, DrinkOption, Order, OrderItem, Member, CreditTransaction, Message,
+    Location, MenuItem, DrinkOption, Order, OrderItem, Member, Refund, CreditTransaction, Message,
     ALLERGEN_OPTIONS, ALLERGEN_ALIASES, TILL_CATEGORIES, DRINK_CATEGORIES, SANDWICH_PART_CATEGORIES, ORDER_STATUSES, PAYMENT_METHODS, POINTS_PER_POUND, POINT_VALUE,
 )
 from app.utils import (
@@ -76,6 +76,8 @@ def update_status(order_id):
     if status not in ORDER_STATUSES:
         abort(400)
     previous = order.order_status
+    if status == "Cancelled" and order.refunds and previous != status:
+        return jsonify({"error": "Items on this order were already returned. Return the rest one by one instead."}), 400
     if order.payment_method == "Credit Account" and order.member and previous != status:
         if status == "Cancelled":
             _add_credit(order.member, -order.total, f"Order {order.order_number} cancelled", order)
@@ -626,3 +628,58 @@ def api_messages_unread():
         Message.id > (current_user.last_read_message_id or 0), Message.sender_id != current_user.id
     ).count()
     return jsonify({"unread": count})
+
+
+REFUND_WORDS = {
+    "Cash": "Give the customer £{amount} in cash.",
+    "Card": "Refund £{amount} on the card machine.",
+    "Credit Account": "£{amount} was taken off {member}'s credit account.",
+    "Member Points": "{points} points were given back to {member}.",
+}
+
+
+@staff_bp.route("/orders/<int:order_id>/return", methods=["POST"])
+@login_required
+@role_required("staff", "manager")
+def return_item(order_id):
+    order = Order.query.get_or_404(order_id)
+    data = request.get_json(force=True, silent=True) or {}
+    item = OrderItem.query.filter_by(id=data.get("item_id"), order_id=order.id).first()
+    if order.order_status == "Cancelled":
+        return jsonify({"error": "This order was cancelled, so there is nothing to return."}), 400
+    if item is None:
+        return jsonify({"error": "That item isn't on this order."}), 400
+    left = item.quantity - order.returned_quantity(item)
+    try:
+        quantity = int(data.get("quantity", 1))
+    except (TypeError, ValueError):
+        quantity = 0
+    if not 1 <= quantity <= left:
+        return jsonify({"error": f"You can return up to {left} of this item."}), 400
+
+    items_total = sum((i.total_price for i in order.items), Decimal("0.00"))
+    share = order.total / items_total if items_total else Decimal("0")
+    amount = (item.total_price / item.quantity * quantity * share).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    amount = min(amount, order.total - order.refunded_total)
+
+    member, points_back = order.member, 0
+    if order.payment_method == "Credit Account" and member:
+        _add_credit(member, -amount, f"Return on order {order.order_number}", order)
+    if member and order.total:
+        if order.points_redeemed:
+            points_back = int((Decimal(order.points_redeemed) * amount / order.total).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+            member.points += points_back
+        if order.points_earned:
+            taken = int(Decimal(order.points_earned) * amount / order.total)
+            member.points = max(0, member.points - taken)
+
+    db.session.add(Refund(order_id=order.id, order_item_id=item.id, quantity=quantity, amount=amount,
+                          method=order.payment_method or "Cash", staff_id=current_user.id))
+    db.session.flush()
+    if all(order.returned_quantity(i) >= i.quantity for i in order.items):
+        order.payment_status = "Refunded"
+    db.session.commit()
+
+    message = REFUND_WORDS.get(order.payment_method, REFUND_WORDS["Cash"]).format(
+        amount=f"{amount:.2f}", member=member.name if member else "the customer", points=points_back)
+    return jsonify({"ok": True, "amount": float(amount), "message": message})
