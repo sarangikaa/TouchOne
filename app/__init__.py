@@ -26,12 +26,10 @@ def create_app(config_object="config.Config"):
     app.register_blueprint(staff_bp)
     app.register_blueprint(manager_bp)
 
-    from app import models  # noqa: F401  (register models with SQLAlchemy)
+    from app import models
 
     @login_manager.user_loader
     def load_user(user_id):
-        # Only staff and managers can log in. Members are loyalty customers
-        # with no login, so any old "member:<id>" session is ignored.
         from app.models import User
 
         try:
@@ -58,6 +56,8 @@ def create_app(config_object="config.Config"):
         add_food_extras()
         from app.menu_additions import add_menu_additions
         add_menu_additions()
+        from app.full_menu import add_full_menu
+        add_full_menu()
 
     return app
 
