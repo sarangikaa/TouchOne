@@ -7,15 +7,15 @@ const STORE_KEY = "touchone-till-" + TILL.userId;
 const ALL = "Item List";
 
 let MENU = null;
-let store = null;      // { tickets, active }
+let store = null;
 let category = "Hot Drinks";
 let search = "";
-let entry = "";        // number typed on the keypad
-let selected = null;   // key of the highlighted order line
+let entry = "";
+let selected = null;
 let unread = 0;
-let payWith = null;    // payment waiting for a table, allergy answer or customer
-let placing = false;   // an order is being saved; blocks a second payment
-let D = null;          // open dialog: { view, ...its own state }
+let payWith = null;
+let placing = false;
+let D = null;
 
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
@@ -46,7 +46,6 @@ function toast(text) {
   toastTimer = setTimeout(() => $("toast").classList.remove("on"), 3200);
 }
 
-// Redraw part of the page without losing keyboard focus
 function keepFocus(root, redraw) {
   const f = document.activeElement, inside = root.contains(f) && f.dataset.act;
   const act = inside && f.dataset.act, v = inside && f.dataset.v;
@@ -62,12 +61,12 @@ function load() {
   try {
     const s = JSON.parse(localStorage.getItem(STORE_KEY));
     if (s && s.tickets.length) return s;
-  } catch { /* nothing saved, or storage is off */ }
+  } catch {}
   const t = newTicket(1);
   return { tickets: [t], active: t.key };
 }
 function save() {
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch { /* still works until reload */ }
+  try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch {}
 }
 const T = () => store.tickets.find((t) => t.key === store.active) || store.tickets[0];
 function switchTo(key) { store.active = key; selected = null; entry = ""; }
@@ -94,8 +93,9 @@ const foodExtras = () => MENU.categories.find((c) => c.name === "Extras").items;
 const isFoodExtra = (i) => foodExtras().includes(i);
 const leavesOut = (i) => /^no /i.test(i.name);
 const takesExtras = (l) => l && l.kind !== "drink" && !isFoodExtra(findItem(l.id));
-// Some ingredients speak for themselves, even when nobody has recorded the allergens
 const obvious = (name) => /^no /i.test(name) ? [] : [[/egg/i, "Eggs"], [/salmon|tuna/i, "Fish"], [/prawn/i, "Crustaceans"], [/toast|sourdough/i, "Gluten"]].filter(([r]) => r.test(name)).map(([, a]) => a);
+const optPrice = (g, o) => pence((g.prices || {})[o] || 0);
+const optAllergens = (g, o) => (g.allergens || {})[o];
 const hasOptions = (i) => i.kind !== "item" || i.modifiers.length > 0;
 
 function newLine(item) {
@@ -104,7 +104,6 @@ function newLine(item) {
   return line;
 }
 
-// Everything needed to show a line: name, chosen options, price, allergens, what's missing
 function describe(line) {
   const item = findItem(line.id), opts = [], sources = [item.allergens];
   let name = item.name, unit = pence(item.price), missing = "";
@@ -119,10 +118,10 @@ function describe(line) {
   } else {
     visibleGroups(item, line.sel).forEach((g) => {
       const picked = line.sel[g.id] || [];
-      if (g.id === "eggs") sources.push(["Eggs"]); // an egg style means it has eggs, even if not recorded
+      if (g.id === "eggs") sources.push(["Eggs"]);
       if (picked.length < g.min && !missing) missing = g.min > 1 ? `Choose ${g.min - picked.length} more` : `Choose ${g.name.toLowerCase()}`;
-      picked.forEach((p, n) => n < g.included ? add(g.label ? `${g.label}: ${p}` : p, 0) : add("Extra: " + p, pence(item.extra_price)));
-      sources.push(picked.flatMap(obvious));
+      picked.forEach((p, n) => n < g.included ? add(g.label ? `${g.label}: ${p}` : p, optPrice(g, p)) : add("Extra: " + p, pence(item.extra_price) + optPrice(g, p)));
+      sources.push(picked.flatMap(obvious), ...picked.map((p) => optAllergens(g, p)).filter(Boolean));
     });
   }
   sources.push(obvious(item.name));
@@ -142,7 +141,6 @@ function discountOff() {
 }
 const total = () => subtotal() - discountOff();
 
-// Shellfish covers crustaceans and molluscs; wheat is a gluten cereal
 const RELATED = { Shellfish: ["Crustaceans", "Molluscs"], Crustaceans: ["Shellfish"], Molluscs: ["Shellfish"], Wheat: ["Gluten"], Gluten: ["Wheat"] };
 const clashes = (contains) => contains.filter((c) => T().allergens.some((a) => a === c || (RELATED[a] || []).includes(c)));
 function allergyTag(contains, unknown) {
@@ -159,7 +157,6 @@ async function loadMenu() {
   const extras = MENU.categories.find((c) => c.name === "Extras");
   extras.items.forEach((i) => { i.section = leavesOut(i) ? "Leave out" : "Add"; });
   extras.items.sort((a, b) => leavesOut(a) - leavesOut(b));
-  // Drop anything a manager has since taken off the menu
   let dropped = 0;
   store.tickets.forEach((t) => {
     const before = t.lines.length;
@@ -265,7 +262,6 @@ function draw(fresh) {
   if (!dlg.open) dlg.showModal();
   dlg.querySelector(".db").scrollTop = scroll;
 }
-// Server call for the open dialog. The answer is ignored if the dialog has moved on.
 async function ask(path, body) {
   const mine = D;
   mine.busy = true; mine.error = "";
@@ -313,7 +309,8 @@ const VIEWS = {
           + (noPrice ? "" : `, extras ${money(pence(i.extra_price))} each`) + "</span>" : ""}</div><div class="choices">`
           + g.options.map((o) => {
             const n = picked.indexOf(o);
-            return choice("pick", esc(o) + (n >= g.included ? `<small>+${money(pence(i.extra_price))}</small>` : ""), g.id + "|" + o, n >= 0, blocked && n < 0);
+            const add = (n >= g.included ? pence(i.extra_price) : 0) + optPrice(g, o);
+            return choice("pick", esc(o) + (add ? `<small>+${money(add)}</small>` : "") + allergyTag(optAllergens(g, o) || [], false), g.id + "|" + o, n >= 0, blocked && n < 0);
           }).join("") + "</div>";
         if (blocked) html += `<p class="note warn">To sell more than ${g.included}, a manager needs to set the extra price under Menu.</p>`;
       });
@@ -487,8 +484,6 @@ const VIEWS = {
 };
 
 
-// Before paying we need items, a table and an answer about allergies. Each
-// missing step opens in turn, then carries on here.
 async function startPayment(method) {
   const t = T();
   if (placing) return;
@@ -500,7 +495,7 @@ async function startPayment(method) {
   if ((method === "Member Points" || method === "Credit Account") && !t.member) return open("customer");
   open("take", { method, cash: method === "Cash" ? entry : "" });
   entry = "";
-  if (t.member) { // points and credit may have moved since the customer was chosen
+  if (t.member) {
     const mine = D, data = await api("/members/" + t.member.id);
     if (data.member) t.member = data.member;
     if (D === mine) draw();
@@ -551,7 +546,6 @@ function toggleMod(line, id) {
   const base = (i) => i.name.toLowerCase().replace(/^(extra|no) /, "").replace("½ ", "");
   const item = foodExtras().find((i) => i.id === id);
   toggle(line.mods, id);
-  // "Extra tomato" and "No tomato" can't both be on
   line.mods = line.mods.filter((m) => m === id || base(foodExtras().find((i) => i.id === m)) !== base(item));
 }
 function setMember(m) { T().member = m; render(); proceed(); }
@@ -614,7 +608,6 @@ const ACTIONS = {
     render();
     showSelected();
   },
-  // Extras button: goes on the highlighted food, or is sold on its own if nothing is highlighted
   "food-extra"(v) {
     const item = findItem(Number(v)), l = selectedLine();
     if (!takesExtras(l)) return leavesOut(item) ? toast("Tap the food in the order first") : ACTIONS.item(v);
@@ -720,7 +713,7 @@ const ACTIONS = {
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-act]");
   if (!b || !MENU || b.disabled) return;
-  if (!dlg.contains(b)) payWith = null; // a main key starts fresh, not mid-payment
+  if (!dlg.contains(b)) payWith = null;
   ACTIONS[b.dataset.act](b.dataset.v);
 });
 
